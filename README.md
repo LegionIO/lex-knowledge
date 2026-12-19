@@ -51,6 +51,20 @@ Legion::Extensions::Knowledge::Runners::Query.retrieve(
 # => { success: true, sources: [...], metadata: { chunk_count: 3 } }
 ```
 
+## Local reference evidence
+
+`Legion::Extensions::Knowledge::Helpers::LocalReference.matches` takes
+`scope:`, a frozen `reference:` approved through `Legion::Apollo::Local`,
+and up to eight literal Unicode `cues:`. It reads the approved text in memory
+and supplies up to 24 candidate paragraphs for local ranking. Each candidate
+has a document and passage ID, one-based section, paragraph and line, a
+zero-based byte offset within the paragraph, and a verbatim excerpt up to
+480 bytes. Text matching is normalized separately from the displayed bytes.
+
+These excerpts are untrusted private data for local owner review. The helper
+takes no paths, performs no indexing or synthesis, and returns an empty array
+when approval, scope or the optional provider is missing.
+
 ## Configuration
 
 Settings are read from `Legion::Settings` under the `:knowledge` key:

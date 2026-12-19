@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.17] - 2026-12-18
+
+### Added
+- Retrieve bounded verbatim excerpts from an explicitly approved, scope-matched local reference. Preserve section, paragraph and line locations across multilingual searches without file access, model calls or ingestion.
+
 ## [0.6.15] - 2026-05-07
 
 ### Fixed
