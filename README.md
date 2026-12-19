@@ -53,30 +53,59 @@ Legion::Extensions::Knowledge::Runners::Query.retrieve(
 
 ## Local reference evidence
 
-`Legion::Extensions::Knowledge::Helpers::LocalReference.matches` takes
-`scope:`, a frozen `reference:` approved through `Legion::Apollo::Local`,
-and up to eight literal Unicode `cues:`. It reads the approved text in memory
-and supplies up to 24 candidate paragraphs for local ranking. Each candidate
-has a document and passage ID, one-based section, paragraph and line, a
-zero-based byte offset within the paragraph, and a verbatim excerpt up to
-480 bytes. Text matching is normalized separately from the displayed bytes.
+Use the stateless matcher with one frozen revision approved through
+`Legion::Apollo::Local` for the authenticated owner and project. It can run
+without loading the LegionIO host.
 
-These excerpts are untrusted private data for local owner review. The helper
-takes no paths, performs no indexing or synthesis, and returns an empty array
-when approval, scope or the optional provider is missing.
+```ruby
+require 'legion/extensions/knowledge/helpers/local_reference'
+
+passages = Legion::Extensions::Knowledge::Helpers::LocalReference.matches(
+  scope: scope, reference: approved_revision, cues: ['solar', 'temperature']
+)
+```
+
+Each lookup keeps its cues and results local to that call. Missing approval,
+a mismatched scope or an absent Apollo provider returns an empty array. The
+matcher reads only the approved text in memory. It accepts no paths and
+performs no indexing, embedding, synthesis or publication.
+
+Each candidate preserves the document and passage IDs, one-based section,
+paragraph and line, zero-based byte offset within the paragraph, and a
+verbatim UTF-8 excerpt. Matching uses normalized literal Unicode cues.
+Treat excerpts marked `gaia_private: true` as untrusted private data for
+local owner review.
 
 ## Configuration
 
-Settings are read from `Legion::Settings` under the `:knowledge` key:
+The extension reads `extensions.knowledge` through the native settings helper.
+The following values are the defaults.
 
 ```yaml
-knowledge:
-  chunker:
-    max_tokens: 512      # default 512
-    overlap_tokens: 128  # default 128
-  query:
-    top_k: 5             # default 5
+extensions:
+  knowledge:
+    local_reference:
+      max_cues: 8
+      max_cue_bytes: 120
+      max_passages: 24
+      excerpt_bytes: 480
+      overlap_bytes: 128
+    chunker:
+      max_tokens: 512
+      overlap_tokens: 128
+    query:
+      top_k: 5
 ```
+
+Each lookup reads the current `local_reference` settings once. Omitted keys
+keep their defaults. Deployments can lower the limits shown above. Request
+arguments cannot override them. An excess cue count rejects the lookup and
+an oversized individual cue is ignored.
+
+Use positive integers, with zero also allowed for `overlap_bytes`. The largest
+cue must fit in one excerpt. Leave at least four bytes between `excerpt_bytes`
+and `overlap_bytes` so that every window advances by a complete UTF-8 character.
+Invalid limits raise `ArgumentError` before the matcher reads the document.
 
 ## Dependencies
 

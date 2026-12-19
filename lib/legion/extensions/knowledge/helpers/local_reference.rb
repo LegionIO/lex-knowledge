@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/settings'
+require 'legion/settings/helper'
+require 'legion/extensions/knowledge/settings'
 
 module Legion
   module Extensions
@@ -8,167 +11,178 @@ module Legion
       module Helpers
         # In-memory lookup for approved local text. No file paths, directory
         # walkers, synthesis, embeddings or knowledge publication are involved.
-        class LocalReference
-          MAX_CUES = 8
-          MAX_CUE_BYTES = 120
-          MAX_PASSAGES = 24
-          EXCERPT_BYTES = 480
-          OVERLAP = 128
+        module LocalReference
+          extend Legion::Settings::Helper
+
           HEADING = /\A {0,3}\#{1,6}[ \t]+/
           CONTINUOUS_SCRIPT = /[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Hangul}]/
 
-          def self.matches(scope:, reference:, cues:, **)
-            # The local approval provider is optional for corpus-only installations.
-            return [] unless defined?(Legion::Apollo::Local::Reference)
-            return [] unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
-            return [] unless cues.is_a?(Array) && cues.size.between?(1, Legion::Extensions::Knowledge::Helpers::LocalReference::MAX_CUES)
+          class << self
+            def matches(scope:, reference:, cues:, **)
+              # The local approval provider is optional for corpus-only installations.
+              return [] unless defined?(Legion::Apollo::Local::Reference)
+              return [] unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
+              return [] unless cues.is_a?(Array) && !cues.empty?
 
-            text = reference.read(scope: scope)
-            return [] unless text
+              limits = reference_limits
+              return [] if cues.size > limits[:max_cues]
 
-            new(document_id: reference.id, cues: cues).passages(text: text)
-          end
+              terms = terms_for(cues: cues, max_bytes: limits[:max_cue_bytes])
+              return [] if terms.empty?
 
-          def initialize(document_id:, cues:, **)
-            @document_id = document_id
-            @terms = terms_for(cues: cues)
-            @matches = []
-          end
-          private_class_method :new
+              text = reference.read(scope: scope)
+              return [] unless text
 
-          def passages(text:, **)
-            return [] if @terms.empty?
+              passages(text: text, document_id: reference.id, terms: terms, limits: limits)
+            end
 
-            each_paragraph(text: text) do |paragraph, location, heading|
-              each_window(paragraph: paragraph) do |excerpt, offset, additional_lines|
-                matches = matching_terms(excerpt: excerpt)
-                next if matches.empty?
+            private
 
-                record(excerpt: excerpt, matches: matches, location: location.merge(line: location[:line] + additional_lines, offset: offset))
+            # Direct consumers can require this helper before the host installs
+            # defaults. Each search snapshots one policy without mutating settings.
+            def reference_limits
+              defaults = Legion::Extensions::Knowledge.default_settings[:local_reference]
+              configured = settings.fetch(:local_reference, {})
+              raise ArgumentError, 'local_reference must be a hash' unless configured.is_a?(Hash)
+
+              limits = defaults.merge(configured)
+              defaults.each do |key, maximum|
+                value = limits[key]
+                minimum = key == :overlap_bytes ? 0 : 1
+                next if value.is_a?(Integer) && value.between?(minimum, maximum)
+
+                raise ArgumentError, "local_reference.#{key} must be an integer between #{minimum} and #{maximum}"
               end
-              next unless heading && !matching_terms(excerpt: heading[:text]).empty?
+              # Scrubbing an incomplete UTF-8 character can remove three bytes.
+              raise ArgumentError, 'local_reference overlap must leave room for one UTF-8 character' if limits[:excerpt_bytes] - limits[:overlap_bytes] < 4
+              raise ArgumentError, 'local_reference max_cue_bytes must fit in excerpt_bytes' if limits[:max_cue_bytes] > limits[:excerpt_bytes]
 
-              record_heading(heading: heading, paragraph: paragraph, location: location)
+              limits
             end
-            @matches.sort_by { |item| [-item[:matched_cues].size, item[:line]] }
-          end
 
-          private
+            def passages(text:, document_id:, terms:, limits:)
+              rows = []
+              each_paragraph(text: text, width: limits[:excerpt_bytes]) do |paragraph, location, heading|
+                best = best_match(paragraph: paragraph, location: location, heading: heading, terms: terms, limits: limits)
+                next unless best
 
-          def normalized(text:)
-            text.encode(Encoding::UTF_8).unicode_normalize(:nfkc).downcase(:fold).gsub(/[[:space:]]+/, ' ').strip
-          end
+                if rows.size == limits[:max_passages]
+                  weakest = rows.min_by { |item| item[:matched_cues].size }
+                  next if weakest[:matched_cues].size >= best[:matched_cues].size
 
-          def terms_for(cues:)
-            cues.each_with_object({}) do |cue, terms|
-              next unless cue.is_a?(String) && cue.valid_encoding?
-              next unless cue.bytesize.between?(1, Legion::Extensions::Knowledge::Helpers::LocalReference::MAX_CUE_BYTES)
-              next unless cue.encoding == Encoding::UTF_8 || cue.ascii_only?
-              next if cue.match?(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/)
-
-              key = normalized(text: cue)
-              next unless key.match?(/[\p{L}\p{N}]/)
-
-              literal = Regexp.escape(key)
-              pattern = if key.match?(Legion::Extensions::Knowledge::Helpers::LocalReference::CONTINUOUS_SCRIPT)
-                          Regexp.new(literal)
-                        else
-                          /(?<![\p{L}\p{N}\p{M}])#{literal}(?![\p{L}\p{N}\p{M}])/
-                        end
-              terms[key] ||= [cue.dup.freeze, pattern]
-            end
-          end
-
-          def matching_terms(excerpt:)
-            text = normalized(text: excerpt)
-            @terms.values.filter_map { |cue, pattern| cue if pattern.match?(text) }
-          end
-
-          # Ordinals start at one. A heading opens a section and blank lines
-          # separate paragraphs. The excerpt itself is never normalized.
-          def each_paragraph(text:)
-            section = 0
-            paragraph = 0
-            first_line = nil
-            header = nil
-            buffer = +''
-            text.each_line.with_index(1) do |line, number|
-              heading = line.match?(Legion::Extensions::Knowledge::Helpers::LocalReference::HEADING)
-              if heading || line.strip.empty?
-                if first_line
-                  yield buffer, { section: section, paragraph: paragraph, line: first_line }, header
-                  header = nil
-                  buffer = +''
-                  first_line = nil
+                  rows.delete(weakest)
                 end
-                unless heading
-                  header[:text] << line if header && header[:text].bytesize < Legion::Extensions::Knowledge::Helpers::LocalReference::EXCERPT_BYTES
+                id = Digest::SHA256.hexdigest([document_id, best[:line], best[:offset], best[:excerpt]].join(':'))
+                rows << best.merge(id: id, document_id: document_id, gaia_private: true)
+              end
+              rows.sort_by { |item| [-item[:matched_cues].size, item[:line]] }
+            end
+
+            def best_match(paragraph:, location:, heading:, terms:, limits:)
+              best = nil
+              width = limits[:excerpt_bytes]
+              each_window(paragraph: paragraph, width: width, overlap: limits[:overlap_bytes]) do |excerpt, offset, additional_lines|
+                matches = matching_terms(excerpt: excerpt, terms: terms)
+                next if matches.empty? || (best && best[:matched_cues].size >= matches.size)
+
+                best = location.merge(line: location[:line] + additional_lines, offset: offset, excerpt: excerpt, matched_cues: matches)
+              end
+              return best unless heading && !matching_terms(excerpt: heading[:text], terms: terms).empty?
+
+              text = heading[:text].byteslice(0, width) + paragraph.byteslice(0, width)
+              excerpt = text.byteslice(0, width).scrub('').chomp
+              matches = matching_terms(excerpt: excerpt, terms: terms)
+              return best if matches.empty? || (best && best[:matched_cues].size >= matches.size)
+
+              location.merge(line: heading[:line], offset: 0, excerpt: excerpt, matched_cues: matches)
+            end
+
+            def normalized(text:)
+              text.encode(Encoding::UTF_8).unicode_normalize(:nfkc).downcase(:fold).gsub(/[[:space:]]+/, ' ').strip
+            end
+
+            def terms_for(cues:, max_bytes:)
+              cues.each_with_object({}) do |cue, terms|
+                next unless cue.is_a?(String) && cue.valid_encoding?
+                next unless cue.bytesize.between?(1, max_bytes)
+                next unless cue.encoding == Encoding::UTF_8 || cue.ascii_only?
+                next if cue.match?(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/)
+
+                key = normalized(text: cue)
+                next unless key.match?(/[\p{L}\p{N}]/)
+
+                literal = Regexp.escape(key)
+                pattern = if key.match?(CONTINUOUS_SCRIPT)
+                            Regexp.new(literal)
+                          else
+                            /(?<![\p{L}\p{N}\p{M}])#{literal}(?![\p{L}\p{N}\p{M}])/
+                          end
+                terms[key] ||= [cue.dup.freeze, pattern]
+              end
+            end
+
+            def matching_terms(excerpt:, terms:)
+              text = normalized(text: excerpt)
+              terms.values.filter_map { |cue, pattern| cue if pattern.match?(text) }
+            end
+
+            # Ordinals start at one. A heading opens a section and blank lines
+            # separate paragraphs. The excerpt itself is never normalized.
+            def each_paragraph(text:, width:)
+              section = 0
+              paragraph = 0
+              first_line = nil
+              header = nil
+              buffer = +''
+              text.each_line.with_index(1) do |line, number|
+                heading = line.match?(HEADING)
+                if heading || line.strip.empty?
+                  if first_line
+                    yield buffer, { section: section, paragraph: paragraph, line: first_line }, header
+                    header = nil
+                    buffer = +''
+                    first_line = nil
+                  end
+                  unless heading
+                    header[:text] << line if header && header[:text].bytesize < width
+                    next
+                  end
+
+                  header = { text: line.dup, line: number }
+                  section += 1
+                  paragraph = 0
                   next
                 end
-
-                header = { text: line.dup, line: number }
-                section += 1
-                paragraph = 0
-                next
+                unless first_line
+                  section = 1 if section.zero?
+                  paragraph += 1
+                  first_line = number
+                end
+                buffer << line
               end
-              unless first_line
-                section = 1 if section.zero?
-                paragraph += 1
-                first_line = number
+              yield buffer, { section: section, paragraph: paragraph, line: first_line }, header if first_line
+            end
+
+            def each_window(paragraph:, width:, overlap:)
+              offset = 0
+              line_delta = 0
+              remaining = paragraph.bytesize
+              while remaining.positive?
+                excerpt = paragraph.byteslice(offset, width).scrub('')
+                yield excerpt.chomp, offset, line_delta
+                break if excerpt.bytesize == remaining
+
+                # A UTF-8 codepoint has at most three continuation bytes.
+                step = excerpt.bytesize - overlap
+                3.times do
+                  break unless (paragraph.getbyte(offset + step) & 0xC0) == 0x80
+
+                  step += 1
+                end
+                line_delta += paragraph.byteslice(offset, step).count("\n")
+                offset += step
+                remaining -= step
               end
-              buffer << line
-            end
-            yield buffer, { section: section, paragraph: paragraph, line: first_line }, header if first_line
-          end
-
-          def record_heading(heading:, paragraph:, location:)
-            limit = Legion::Extensions::Knowledge::Helpers::LocalReference::EXCERPT_BYTES
-            text = heading[:text].byteslice(0, limit) + paragraph.byteslice(0, limit)
-            excerpt = text.byteslice(0, limit).scrub('').chomp
-            matches = matching_terms(excerpt: excerpt)
-            record(excerpt: excerpt, matches: matches, location: location.merge(line: heading[:line], offset: 0)) unless matches.empty?
-          end
-
-          def each_window(paragraph:)
-            offset = 0
-            line_delta = 0
-            width = Legion::Extensions::Knowledge::Helpers::LocalReference::EXCERPT_BYTES
-            overlap = Legion::Extensions::Knowledge::Helpers::LocalReference::OVERLAP
-            remaining = paragraph.bytesize
-            while remaining.positive?
-              excerpt = paragraph.byteslice(offset, width).scrub('')
-              yield excerpt.chomp, offset, line_delta
-              break if excerpt.bytesize == remaining
-
-              # A UTF-8 codepoint has at most three continuation bytes.
-              step = excerpt.bytesize - overlap
-              3.times do
-                break unless (paragraph.getbyte(offset + step) & 0xC0) == 0x80
-
-                step += 1
-              end
-              line_delta += paragraph.byteslice(offset, step).count("\n")
-              offset += step
-              remaining -= step
-            end
-          end
-
-          def record(excerpt:, matches:, location:)
-            if @matches.size == Legion::Extensions::Knowledge::Helpers::LocalReference::MAX_PASSAGES
-              weakest = @matches.min_by { |item| item[:matched_cues].size }
-            end
-            return if weakest && weakest[:matched_cues].size >= matches.size
-
-            id = Digest::SHA256.hexdigest([@document_id, location[:line], location[:offset], excerpt].join(':'))
-            entry = location.merge(id: id, document_id: @document_id, excerpt: excerpt, matched_cues: matches, gaia_private: true)
-            previous = @matches.index do |item|
-              item[:section] == entry[:section] && item[:paragraph] == entry[:paragraph]
-            end
-            if previous
-              @matches[previous] = entry if @matches[previous][:matched_cues].size < matches.size
-            else
-              @matches.delete(weakest) if weakest
-              @matches << entry
             end
           end
         end

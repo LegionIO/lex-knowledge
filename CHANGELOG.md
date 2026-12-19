@@ -5,6 +5,9 @@
 ### Added
 - Retrieve bounded verbatim excerpts from an explicitly approved, scope-matched local reference. Preserve section, paragraph and line locations across multilingual searches without file access, model calls or ingestion.
 
+### Changed
+- Make `Legion::Extensions::Knowledge::Helpers::LocalReference.matches` stateless and read validated cue, passage and window limits from `extensions.knowledge.local_reference` on each lookup. Existing defaults and scope checks remain in effect.
+
 ## [0.6.15] - 2026-05-07
 
 ### Fixed
