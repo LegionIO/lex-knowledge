@@ -4,7 +4,7 @@ module Legion
   module Extensions
     module Knowledge
       module Actor
-        class CorpusWatcher < Legion::Extensions::Actors::Every # rubocop:disable Legion/Extension/EveryActorRequiresTime
+        class CorpusWatcher < Legion::Extensions::Actors::Every
           include Legion::Logging::Helper
           include Legion::Settings::Helper
 
