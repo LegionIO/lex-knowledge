@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/knowledge/helpers/actor_interval'
+
 module Legion
   module Extensions
     module Knowledge
@@ -7,17 +9,15 @@ module Legion
         class MaintenanceRunner < Legion::Extensions::Actors::Every
           include Legion::Logging::Helper
           include Legion::Settings::Helper
+          include Legion::Extensions::Knowledge::Helpers::ActorInterval
 
           def runner_class    = 'Legion::Extensions::Knowledge::Runners::Maintenance'
           def runner_function = 'health'
           def check_subtask?  = false
           def generate_task?  = false
 
-          def time
-            settings[:actors][:maintenance_interval]
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.time')
-            21_600
+          def time(**)
+            actor_interval(key: :maintenance_interval)
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects

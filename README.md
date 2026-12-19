@@ -84,6 +84,9 @@ The following values are the defaults.
 ```yaml
 extensions:
   knowledge:
+    actors:
+      watcher_interval: 300
+      maintenance_interval: 21600
     local_reference:
       max_cues: 8
       max_cue_bytes: 120
@@ -96,6 +99,12 @@ extensions:
     query:
       top_k: 5
 ```
+
+The job engine reads `actors.watcher_interval` and `actors.maintenance_interval`
+when creating each timer. Set either interval independently in seconds. Positive,
+finite numbers are valid, including fractional seconds. An omitted interval
+inherits its extension default. A malformed section or invalid interval raises
+`ArgumentError` before the affected timer starts.
 
 Each lookup reads the current `local_reference` settings once. Omitted keys
 keep their defaults. Deployments can lower the limits shown above. Request
