@@ -7,7 +7,7 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::MaintenanceRunner do
 
   it 'targets the health runner function' do
     instance = described_class.allocate
-    expect(instance.runner_function).to eq('health')
+    expect(instance.function).to eq('health')
   end
 
   it 'targets the Maintenance runner class' do
@@ -28,5 +28,13 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::MaintenanceRunner do
   it 'is not enabled when no corpus_path is configured' do
     instance = described_class.allocate
     expect(instance.enabled?).to be false
+  end
+
+  it 'does not dispatch an empty schedule even if the timer has started' do
+    actor = described_class.allocate
+    Legion::Settings.with_overlay(extensions: { knowledge: { monitors: [], corpus_path: nil } }) do
+      expect(actor).not_to receive(:args)
+      expect(actor.runner).to be_nil
+    end
   end
 end

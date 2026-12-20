@@ -12,8 +12,8 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
     expect(instance.runner_class).to eq('Legion::Extensions::Knowledge::Runners::Ingest')
   end
 
-  it 'has a runner_function of ingest_corpus' do
-    expect(instance.runner_function).to eq('ingest_corpus')
+  it 'has the scheduled ingest_corpus function' do
+    expect(instance.function).to eq('ingest_corpus')
   end
 
   it 'has a configurable interval' do
@@ -69,6 +69,14 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
       allow(Legion::Extensions::Knowledge::Runners::Monitor)
         .to receive(:resolve_monitors).and_raise(StandardError)
       expect(instance.send(:resolve_monitors)).to eq([])
+    end
+  end
+
+  it 'does not dispatch an empty schedule even if the timer has started' do
+    actor = described_class.allocate
+    Legion::Settings.with_overlay(extensions: { knowledge: { monitors: [], corpus_path: nil } }) do
+      expect(actor).not_to receive(:args)
+      expect(actor.runner).to be_nil
     end
   end
 end

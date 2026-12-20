@@ -72,6 +72,19 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
       end
     end
 
+    it 'does not follow file or directory links out of the monitored root' do
+      Dir.mktmpdir do |dir|
+        watched = File.join(dir, 'watched')
+        sibling = File.join(dir, 'other')
+        Dir.mkdir(watched)
+        Dir.mkdir(sibling)
+        File.write(File.join(sibling, 'private.md'), 'Outside')
+        File.symlink(sibling, File.join(watched, 'link'))
+        File.symlink(File.join(sibling, 'private.md'), File.join(watched, 'alias.md'))
+        expect(manifest.scan(path: watched)).to be_empty
+      end
+    end
+
     it 'skips dot-directories and does not recurse into them' do
       Dir.mktmpdir do |dir|
         hidden = File.join(dir, '.hidden_dir')

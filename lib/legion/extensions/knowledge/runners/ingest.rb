@@ -39,18 +39,15 @@ module Legion
             required:   %w[relevant confidence]
           }.freeze
 
-          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true)
-            return ingest_monitors(monitors: monitors, dry_run: dry_run, force: force, filter: filter) if monitors&.any?
-            raise ArgumentError, 'path is required when monitors is not provided' if path.nil?
+          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, **)
+            return ingest_corpus_path(path: path, dry_run: dry_run, force: force, filter: filter) if path && !monitors&.any?
 
-            ingest_corpus_path(path: path, dry_run: dry_run, force: force, filter: filter)
-          rescue ArgumentError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.ingest.ingest_corpus')
-            { success: false, error: e.message }
+            monitors ||= Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
+            ingest_monitors(monitors: monitors, dry_run: dry_run, force: force, filter: filter)
           end
 
-          def ingest_corpus_path(path:, dry_run: false, force: false, filter: true)
-            current  = Helpers::Manifest.scan(path: path)
+          def ingest_corpus_path(path:, dry_run: false, force: false, filter: true, **scan_options)
+            current  = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, **scan_options)
             previous = force ? [] : Helpers::ManifestStore.load(corpus_path: path)
             delta    = Helpers::Manifest.diff(current: current, previous: previous)
 
@@ -87,8 +84,15 @@ module Legion
           private_class_method :ingest_corpus_path
 
           def ingest_monitors(monitors:, dry_run: false, force: false, filter: true)
-            results = monitors.map do |monitor|
-              ingest_corpus(path: monitor[:path], dry_run: dry_run, force: force, filter: filter)
+            results = monitors.filter_map do |monitor|
+              monitor = { path: monitor } if monitor.is_a?(String)
+              next unless monitor.is_a?(Hash) && monitor[:path].is_a?(String) && !monitor[:path].strip.empty?
+
+              # A temporarily unmounted directory must keep its previous manifest.
+              path = ::File.expand_path(monitor[:path])
+              next unless ::File.directory?(path) && ::File.readable?(path) && !::File.symlink?(path)
+
+              ingest_corpus_path(path: path, **monitor.slice(:extensions).compact, dry_run: dry_run, force: force, filter: filter)
             rescue StandardError => e
               handle_exception(e, level: :warn, operation: 'knowledge.ingest.ingest_monitor', path: monitor[:path])
               { success: false, path: monitor[:path], error: e.message }

@@ -2,6 +2,10 @@
 
 ## [0.6.17] - 2026-12-18
 
+### Fixed
+- Leave the watcher and maintenance timers idle with no configured corpus. A pathless ingestion uses the configured monitors and reports zero work for an empty list.
+- Expand home-relative monitor paths and honor each directory's file types during ingestion. Skip symbolic links and preserve the manifest when a directory is offline.
+
 ### Added
 - Retrieve bounded verbatim excerpts from an explicitly approved, scope-matched local reference. Preserve section, paragraph and line locations across multilingual searches without file access, model calls or ingestion.
 

@@ -360,6 +360,63 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
   end
 
+  describe 'configured corpus monitors' do
+    it 'does no work with an empty monitor list or unconfigured defaults' do
+      expect(Legion::Extensions::Knowledge.default_settings[:monitors]).to eq([])
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
+      expect(Legion::Extensions::Knowledge::Helpers::ManifestStore).not_to receive(:save)
+      expect(described_class.ingest_corpus(monitors: [])).to include(success: true, monitors_processed: 0, files_scanned: 0)
+      expect(described_class.ingest_corpus).to include(success: true, monitors_processed: 0, files_scanned: 0)
+    end
+
+    it 'leaves the previous manifest untouched if a monitored directory is unavailable' do
+      Dir.mktmpdir do |dir|
+        expect(Legion::Extensions::Knowledge::Helpers::ManifestStore).not_to receive(:save)
+        expect(described_class).not_to receive(:retire_file)
+        result = described_class.ingest_corpus(monitors: [File.join(dir, 'offline')])
+        expect(result).to include(monitors_processed: 0, files_removed: 0)
+      end
+    end
+
+    it 'scans each configured directory with its own file types and expands home paths' do
+      Dir.mktmpdir do |home|
+        first = File.join(home, 'first')
+        second = File.join(home, 'second')
+        [first, second].each do |path|
+          Dir.mkdir(path)
+          File.write(File.join(path, 'notes.MD'), '# Notes')
+          File.write(File.join(path, 'plain.txt'), 'Plain text')
+        end
+        monitors = [{ path: '~/first/', extensions: %w[md] }, { path: second, extensions: %w[.txt] }]
+        allow(File).to receive(:expand_path).and_call_original
+        allow(File).to receive(:expand_path).with('~/first/').and_return(first)
+        Legion::Settings.with_overlay(extensions: { knowledge: { monitors: monitors } }) do
+          actor = Legion::Extensions::Knowledge::Actor::CorpusWatcher.allocate
+          expect(actor.enabled?).to be(true)
+          expect(actor.args[:monitors].map { |item| item[:path] }).to eq([first, second])
+          expect(Legion::Extensions::Knowledge::Runners::Monitor.monitor_status).to include(total_files: 2)
+          expect(described_class).to receive(:process_file).with(File.join(first, 'notes.MD'), any_args).and_call_original
+          expect(described_class).to receive(:process_file).with(File.join(second, 'plain.txt'), any_args).and_call_original
+          expect(described_class.ingest_corpus(**actor.args, dry_run: true, filter: false))
+            .to include(success: true, files_scanned: 2, monitors_processed: 2)
+        end
+        expect(monitors.first[:path]).to eq('~/first/')
+      end
+    end
+
+    it 'accepts a list of directory names without creating duplicate or blank monitors' do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, 'note.md'), 'Content')
+        config = { monitors: [dir, '', '  ', "#{dir}/"], corpus_path: dir }
+        Legion::Settings.with_overlay(extensions: { knowledge: config }) do
+          expect(Legion::Extensions::Knowledge::Runners::Monitor.monitor_status).to include(total_monitors: 1, total_files: 1)
+          expect(described_class.ingest_corpus(dry_run: true, filter: false)).to include(monitors_processed: 1, files_scanned: 1)
+          expect(described_class.ingest_corpus(monitors: [])).to include(monitors_processed: 0, files_scanned: 0)
+        end
+      end
+    end
+  end
+
   describe '.ingest_corpus — delta behavior' do
     let(:tmp_dir)   { Dir.mktmpdir }
     let(:store_dir) { Dir.mktmpdir }

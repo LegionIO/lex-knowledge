@@ -12,18 +12,23 @@ module Legion
           include Legion::Extensions::Knowledge::Helpers::ActorInterval
 
           def runner_class    = 'Legion::Extensions::Knowledge::Runners::Maintenance'
-          def runner_function = 'health'
+          def function        = 'health'
           def check_subtask?  = false
           def generate_task?  = false
+
+          # Every can already be running when the monitor list becomes empty.
+          def runner(**)
+            super() if enabled?
+          end
 
           def time(**)
             actor_interval(key: :maintenance_interval)
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            return true if corpus_path && !corpus_path.empty?
+            return true unless corpus_path.to_s.strip.empty?
 
-            Runners::Monitor.resolve_monitors.any?
+            Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.enabled')
             false
@@ -31,9 +36,9 @@ module Legion
 
           def args
             path = corpus_path
-            return { path: path } if path && !path.empty?
+            return { path: ::File.expand_path(path) } if path && !path.strip.empty?
 
-            monitors = Runners::Monitor.resolve_monitors
+            monitors = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
             monitors.any? ? { path: monitors.first[:path] } : { path: nil }
           end
 

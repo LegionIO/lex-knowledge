@@ -84,6 +84,8 @@ The following values are the defaults.
 ```yaml
 extensions:
   knowledge:
+    monitors: []
+    corpus_path: null
     actors:
       watcher_interval: 300
       maintenance_interval: 21600
@@ -99,6 +101,36 @@ extensions:
     query:
       top_k: 5
 ```
+
+### Watching directories
+
+Set `extensions.knowledge.monitors` in a JSON file under `~/.legionio/settings/`.
+The list defaults to `[]`. When the list is empty and the legacy `corpus_path`
+is unset, the watcher and maintenance timers dispatch no work.
+
+```json
+{
+  "extensions": {
+    "knowledge": {
+      "monitors": [
+        "~/reference",
+        { "path": "~/notes", "extensions": [".md", ".txt"], "label": "notes" }
+      ]
+    }
+  }
+}
+```
+
+The watcher expands `~` for the daemon user and scans subdirectories every
+300 seconds by default. A path without a filter includes Markdown, text,
+PDF and DOCX files. PDF and DOCX extraction requires the corresponding
+Legion Data extractors. Hidden entries and symbolic links are skipped.
+Each directory keeps its own manifest. Missing directories are left alone.
+
+Use only folders intended for ingestion. The configured embedding provider
+may receive document text, and Apollo may store searchable chunks.
+After changing the settings file, reload the daemon settings or restart the
+daemon. To stop scanning, clear the list and unset any legacy `corpus_path`.
 
 The job engine reads `actors.watcher_interval` and `actors.maintenance_interval`
 when creating each timer. Set either interval independently in seconds. Positive,

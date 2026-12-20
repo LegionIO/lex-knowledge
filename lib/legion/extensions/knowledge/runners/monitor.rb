@@ -12,12 +12,13 @@ module Legion
 
           DEFAULT_EXTENSIONS = %w[.md .txt].freeze
 
-          def resolve_monitors
-            monitors = Array(read_monitors_setting)
+          def resolve_monitors(**)
+            monitors = Array(read_monitors_setting).dup
             legacy   = read_legacy_corpus_path
 
-            if legacy && !legacy.empty? && monitors.none? { |m| m[:path] == legacy }
-              monitors << { path: legacy, extensions: %w[.md .txt .docx .pdf], label: 'legacy' }
+            unless legacy.to_s.strip.empty?
+              path = ::File.expand_path(legacy)
+              monitors << { path: path, extensions: %w[.md .txt .docx .pdf], label: 'legacy' } unless monitors.any? { |m| m[:path] == path }
             end
 
             monitors
@@ -75,7 +76,7 @@ module Legion
             total_files = 0
 
             monitors.each do |m|
-              scan = Helpers::Manifest.scan(path: m[:path], extensions: m[:extensions])
+              scan = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**m.slice(:path, :extensions).compact)
               total_files += scan.size
             rescue StandardError => e
               handle_exception(e, level: :warn, operation: 'knowledge.monitor.scan_monitor', path: m[:path])
@@ -91,7 +92,13 @@ module Legion
           # --- private helpers ---
 
           def read_monitors_setting
-            settings[:monitors]
+            monitors = Array(settings[:monitors]).filter_map do |item|
+              entry = item.is_a?(String) ? { path: item } : item
+              next unless entry.is_a?(Hash) && entry[:path].is_a?(String) && !entry[:path].strip.empty?
+
+              entry.merge(path: ::File.expand_path(entry[:path]))
+            end
+            monitors.uniq { |entry| entry[:path] }
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'knowledge.monitor.read_monitors_setting')
             nil

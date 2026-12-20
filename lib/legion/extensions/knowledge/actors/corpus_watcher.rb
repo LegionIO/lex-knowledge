@@ -12,9 +12,14 @@ module Legion
           include Legion::Extensions::Knowledge::Helpers::ActorInterval
 
           def runner_class    = 'Legion::Extensions::Knowledge::Runners::Ingest'
-          def runner_function = 'ingest_corpus'
+          def function        = 'ingest_corpus'
           def check_subtask?  = false
           def generate_task?  = false
+
+          # Every can already be running when the monitor list becomes empty.
+          def runner(**)
+            super() if enabled?
+          end
 
           def time(**)
             actor_interval(key: :watcher_interval)
@@ -34,7 +39,7 @@ module Legion
           private
 
           def resolve_monitors
-            Runners::Monitor.resolve_monitors
+            Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'knowledge.corpus_watcher.resolve_monitors')
             []

@@ -13,13 +13,14 @@ module Legion
 
           def scan(path:, extensions: %w[.md .txt .docx .pdf])
             results = []
-            walk(path, extensions, results)
+            suffixes = extensions.map { |extension| ".#{extension.to_s.strip.delete_prefix('.').downcase}" }
+            walk(path, suffixes, results)
             results
           end
 
           def walk(entry, extensions, results)
             basename = ::File.basename(entry)
-            return if basename.start_with?('.')
+            return if basename.start_with?('.') || ::File.symlink?(entry)
 
             if ::File.directory?(entry)
               ::Dir.children(entry).each { |c| walk(::File.join(entry, c), extensions, results) }
