@@ -362,7 +362,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
 
   describe 'configured corpus monitors' do
     it 'does no work with an empty monitor list or unconfigured defaults' do
-      expect(Legion::Extensions::Knowledge.default_settings[:monitors]).to eq([])
+      expect(described_class.settings[:monitors]).to eq([])
       expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
       expect(Legion::Extensions::Knowledge::Helpers::ManifestStore).not_to receive(:save)
       expect(described_class.ingest_corpus(monitors: [])).to include(success: true, monitors_processed: 0, files_scanned: 0)

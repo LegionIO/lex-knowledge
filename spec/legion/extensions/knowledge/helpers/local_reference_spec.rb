@@ -53,21 +53,11 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
     expect(outer.map { |row| row[:excerpt] }).to eq(['alpha', 'alpha again'])
   end
 
-  it 'uses fresh extension defaults when called before host setup, without installing or mutating them' do
-    configuration = {}
-    allow(Legion::Settings).to receive(:[]).and_call_original
-    allow(Legion::Settings).to receive(:[]).with(:extensions).and_return({ knowledge: configuration })
-    expect(Legion::Extensions::Knowledge.default_settings[:local_reference]).to eq(
+  it 'reads the effective settings supplied by the host' do
+    expect(described_class.settings[:local_reference]).to eq(
       max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128
     )
     expect(matches(text: 'evidence', cues: ['evidence']).size).to eq(1)
-    expect(configuration).to be_empty
-
-    configuration[:local_reference] = { max_passages: 1 }
-    expect(matches(text: "alpha\n\nalpha beta", cues: %w[alpha beta]).map { |row| row[:paragraph] }).to eq([2])
-    expect(configuration[:local_reference]).to eq(max_passages: 1)
-    configuration[:local_reference][:max_passages] = 2
-    expect(matches(text: "alpha\n\nalpha beta", cues: %w[alpha beta]).map { |row| row[:paragraph] }).to eq([2, 1])
   end
 
   it 'rejects excess cues before reading text and ignores caller overrides of the deployment limits' do

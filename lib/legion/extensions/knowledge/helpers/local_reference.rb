@@ -3,7 +3,6 @@
 require 'digest/sha2'
 require 'legion/settings'
 require 'legion/settings/helper'
-require 'legion/extensions/knowledge/settings'
 
 module Legion
   module Extensions
@@ -38,15 +37,11 @@ module Legion
 
             private
 
-            # Direct consumers can require this helper before the host installs
-            # defaults. Each search snapshots one policy without mutating settings.
             def reference_limits
-              defaults = Legion::Extensions::Knowledge.default_settings[:local_reference]
-              configured = settings.fetch(:local_reference, {})
-              raise ArgumentError, 'local_reference must be a hash' unless configured.is_a?(Hash)
+              limits = settings[:local_reference]
+              raise ArgumentError, 'local_reference must be a hash' unless limits.is_a?(Hash)
 
-              limits = defaults.merge(configured)
-              defaults.each do |key, maximum|
+              { max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128 }.each do |key, maximum|
                 value = limits[key]
                 minimum = key == :overlap_bytes ? 0 : 1
                 next if value.is_a?(Integer) && value.between?(minimum, maximum)

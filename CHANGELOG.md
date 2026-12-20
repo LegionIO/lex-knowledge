@@ -12,7 +12,7 @@
 - Retrieve bounded verbatim excerpts from an explicitly approved, scope-matched local reference. Preserve section, paragraph and line locations across multilingual searches without file access, model calls or ingestion.
 
 ### Changed
-- The corpus watcher and maintenance runner inherit missing intervals from `Legion::Extensions::Knowledge.default_settings`. Invalid intervals surface to the job engine before it schedules a timer.
+- Keep all extension defaults in the Knowledge entry point. The watcher, maintenance runner and local reference matcher read the settings supplied by the host.
 - Make `Legion::Extensions::Knowledge::Helpers::LocalReference.matches` stateless and read validated cue, passage and window limits from `extensions.knowledge.local_reference` on each lookup. Existing defaults and scope checks remain in effect.
 
 ## [0.6.15] - 2026-05-07
