@@ -3,6 +3,7 @@
 ## [0.6.17] - 2026-12-18
 
 ### Fixed
+- Bind corpus chunks, retirement notices, duplicate checks and scan manifests to the host principal. Refuse unowned writes before reading or embedding files. Scope local lookups and maintenance to the same owner.
 - Call Apollo’s content hash with its required keyword. Return failed monitor counts and preserve totals from successful directories if a scan fails.
 - Split long paragraphs one chunk at a time without allocating a character array for the entire paragraph.
 - Leave the watcher and maintenance timers idle with no configured corpus. A pathless ingestion uses the configured monitors and reports zero work for an empty list.

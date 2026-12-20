@@ -90,10 +90,14 @@ module Legion
           def retrieve_chunks(question, top_k, expand_neighbors: false, neighbor_radius: 1)
             return [] unless defined?(Legion::Extensions::Apollo)
 
+            owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
+            return [] if owner.empty?
+
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
-              query: question,
-              limit: top_k,
-              tags:  ['document_chunk']
+              requesting_principal_id: owner[:identity_principal_id],
+              query:                   question,
+              limit:                   top_k,
+              tags:                    ['document_chunk']
             )
             chunks = result.is_a?(Hash) && result[:success] ? Array(result[:entries]) : []
             expand_neighbors ? expand_neighbor_chunks(chunks, neighbor_radius) : chunks

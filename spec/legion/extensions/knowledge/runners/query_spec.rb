@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
+  include_context 'an identified Knowledge process'
+
   describe '.query metadata enrichment' do
     it 'includes enriched metadata keys' do
       result = described_class.query(question: 'test', synthesize: false)
@@ -66,6 +68,14 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
       it 'returns success without TypeError on query' do
         result = described_class.query(question: 'legion', synthesize: false)
         expect(result[:success]).to be true
+      end
+
+      it 'supplies the local principal and never issues an ownerless query' do
+        expect(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
+          .with(hash_including(requesting_principal_id: 41)).once.and_call_original
+        described_class.retrieve(question: 'legion')
+        process_identity[:db_principal_id] = nil
+        expect(described_class.retrieve(question: 'legion')[:sources]).to be_empty
       end
 
       it 'extracts entries array from retrieve_relevant Hash response' do

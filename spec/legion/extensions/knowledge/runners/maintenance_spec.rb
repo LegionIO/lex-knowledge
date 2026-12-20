@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
+  include_context 'an identified Knowledge process'
+
   let(:tmp_dir)   { Dir.mktmpdir }
   let(:store_dir) { Dir.mktmpdir }
 
@@ -84,7 +86,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
       allow(Sequel).to receive(:pg_array).with(['document_chunk']).and_return(['document_chunk'])
       allow(Sequel).to receive(:pg_array_op).with(:tags).and_return(tags_op)
       allow(tags_op).to receive(:contains).with(['document_chunk']).and_return(:document_chunk_filter)
-      allow(entry_model).to receive(:where).with(:document_chunk_filter).and_return(dataset)
+      allow(entry_model).to receive(:where).with(access_scope: 'private', identity_principal_id: 41).and_return(dataset)
+      allow(dataset).to receive(:where).with(:document_chunk_filter).and_return(dataset)
       allow(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
       allow(dataset).to receive(:count).and_return(7)
     end

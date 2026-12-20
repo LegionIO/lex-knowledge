@@ -104,6 +104,18 @@ extensions:
 
 ### Watching directories
 
+Knowledge writes document chunks and retirement notices to Apollo with
+`access_scope: private` and the host process’s database principal ID.
+A monitor path, request field or display name cannot choose the owner.
+If there is no positive principal ID, ingestion returns `identity_required`
+before reading files or requesting embeddings. An empty monitor list still
+does no work.
+
+Manifests and duplicate checks are per principal. Each person’s first scan
+rechecks files previously tracked by a path-only manifest. Existing global
+rows remain unchanged. Private Apollo access controls who can retrieve the
+stored entry. The configured embedding provider still receives the chunk.
+
 Set `extensions.knowledge.monitors` in a JSON file under `~/.legionio/settings/`.
 The list defaults to `[]`. When the list is empty and the legacy `corpus_path`
 is unset, the watcher and maintenance timers dispatch no work.

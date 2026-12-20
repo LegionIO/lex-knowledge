@@ -1,6 +1,87 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
+  include_context 'an identified Knowledge process'
+
+  let(:owner) { { access_scope: 'private', identity_principal_id: 41, identity_id: 73, identity_canonical_name: 'reader' } }
+
+  describe 'private corpus ownership' do
+    let(:directory) { Dir.mktmpdir }
+    let(:state) { Dir.mktmpdir }
+    let(:file) { File.join(directory, 'a.md') }
+    let(:apollo) { Module.new }
+
+    before do
+      File.write(file, 'One private statement.')
+      stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', state)
+      stub_const('Legion::Extensions::Apollo::Runners::Knowledge', apollo)
+      allow(apollo).to receive(:handle_ingest).and_return(success: true)
+    end
+
+    after do
+      FileUtils.remove_entry(directory)
+      FileUtils.remove_entry(state)
+    end
+
+    it 'never reads or embeds a real file before obtaining a positive process principal' do
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
+      expect(Legion::Extensions::Knowledge::Helpers::Parser).not_to receive(:parse)
+      expect(described_class).not_to receive(:batch_embed_chunks)
+      expect(apollo).not_to receive(:handle_ingest)
+      [nil, 0, -1, '41'].each do |principal|
+        process_identity[:db_principal_id] = principal
+        expect(described_class.ingest_file(file_path: file, identity_principal_id: 42)).to include(success: false, error: 'identity_required')
+        expect(described_class.ingest_corpus(monitors: [directory])).to include(success: false, error: 'identity_required')
+        expect(described_class.ingest_content(content: 'unowned')).to include(status: :failed, error: 'identity_required')
+      end
+      hide_const('Legion::Identity::Process')
+      expect(described_class.ingest_corpus(path: directory)).to include(success: false, error: 'identity_required')
+      expect(described_class.ingest_corpus(monitors: [])).to include(success: true, monitors_processed: 0)
+      expect(Dir.children(state)).to be_empty
+    end
+
+    it 'pins the process owner for each scan and ignores ownership and access claims on inputs' do
+      process_identity[:db_identity_id] = nil
+      monitor = { path: directory, access_scope: 'global', identity_principal_id: 90 }
+      result = described_class.ingest_corpus(monitors: [monitor], owner: { access_scope: 'global' }, identity_principal_id: 90)
+      expect(result).to include(success: true, files_added: 1)
+      expected = owner.merge(identity_id: nil, source_channel: 'corpus_ingest')
+      expect(apollo).to have_received(:handle_ingest).with(hash_including(**expected)).once
+    end
+
+    it 'uses different manifests for the same path and two principals, including a previous global scan' do
+      entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: directory)
+      legacy = File.join(state, "#{Digest::SHA256.hexdigest(directory)[0, 16]}.manifest.json")
+      File.write(legacy, Legion::JSON.dump(entries.map { |item| item.merge(mtime: item[:mtime].to_s) }))
+      expect(described_class.ingest_corpus(path: directory)).to include(files_added: 1)
+      expect(described_class.ingest_corpus(path: directory)).to include(files_added: 0)
+      process_identity.merge!(db_principal_id: 99, db_identity_id: 100, canonical_name: 'second')
+      expect(described_class.ingest_corpus(path: directory)).to include(files_added: 1)
+      expect(apollo).to have_received(:handle_ingest).with(hash_including(**owner)).once
+      expect(apollo).to have_received(:handle_ingest).with(hash_including(access_scope: 'private', identity_principal_id: 99)).once
+      expect(Dir.children(state).size).to eq(3)
+    end
+
+    it 'keeps retirement notices private' do
+      stub_const('Legion::Apollo', Module.new)
+      allow(Legion::Apollo).to receive(:started?).and_return(true)
+      expect(Legion::Apollo).to receive(:ingest).with(hash_including(**owner, source_channel: 'corpus_ingest'))
+      described_class.ingest_corpus(path: directory)
+      File.delete(file)
+      expect(described_class.ingest_corpus(path: directory)).to include(files_removed: 1)
+    end
+
+    it 'checks only live private duplicates for the principal that began this scan' do
+      dataset = double('private entries')
+      stub_const('Legion::Data::Model::Apollo::Entry', Module.new)
+      expect(Legion::Data::Model::Apollo::Entry).to receive(:where).with(access_scope: 'private', identity_principal_id: 41).and_return(dataset)
+      expect(dataset).to receive(:where).with(content_hash: 'one').and_return(dataset)
+      expect(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
+      expect(dataset).to receive(:any?).and_return(false)
+      expect(described_class.send(:chunk_exists?, 'one', principal_id: 41)).to be(false)
+    end
+  end
+
   describe '.ingest_file' do
     let(:tmp_dir) { Dir.mktmpdir }
     let(:file_path) { File.join(tmp_dir, 'test.md') }
@@ -104,8 +185,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         end
 
         it 'excludes already-existing chunks from the embed_batch call' do
-          allow(described_class).to receive(:chunk_exists?).with('hash_a').and_return(true)
-          allow(described_class).to receive(:chunk_exists?).with('hash_b').and_return(false)
+          allow(described_class).to receive(:chunk_exists?).with('hash_a', principal_id: 41).and_return(true)
+          allow(described_class).to receive(:chunk_exists?).with('hash_b', principal_id: 41).and_return(false)
 
           expect(llm_double).to receive(:embed_batch)
             .with(['Chunk B'])
@@ -200,18 +281,18 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       allow(Legion::Extensions::Knowledge::Helpers::Parser).to receive(:parse).and_return([{ content: 'parsed' }])
       allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return([chunk_a, chunk_b])
       allow(described_class).to receive(:filter_chunks).and_return([chunk_a])
-      allow(described_class).to receive(:batch_embed_chunks).with([chunk_a], force: false)
+      allow(described_class).to receive(:batch_embed_chunks).with([chunk_a], force: false, owner: owner)
                                                             .and_return([{ chunk: chunk_a, embedding: nil, exists: false }])
       allow(described_class).to receive(:upsert_chunk_with_embedding).and_return(:created)
 
-      result = described_class.send(:process_file, '/tmp/a.md', dry_run: false, force: false, filter: true)
+      result = described_class.send(:process_file, '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: true)
 
       expect(result).to eq({ created: 1, skipped: 1, updated: 0 })
     end
 
     it 'accepts filter false on the public single-file ingest runner' do
       allow(described_class).to receive(:process_file)
-        .with('/tmp/a.md', dry_run: false, force: false, filter: false)
+        .with('/tmp/a.md', owner: owner, dry_run: false, force: false, filter: false)
         .and_return({ created: 1, skipped: 0, updated: 0 })
 
       result = described_class.ingest_file(file_path: '/tmp/a.md', filter: false)
@@ -350,13 +431,14 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     it 'passes chunk metadata as Apollo context for neighbor retrieval' do
       expect(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest).with(
         hash_including(
+          **owner,
           content:  chunk[:content],
           context:  hash_including(source_file: '/tmp/context.md', chunk_index: 4),
           metadata: hash_including(source_file: '/tmp/context.md', chunk_index: 4)
         )
       ).and_return({ success: true })
 
-      described_class.send(:ingest_to_apollo, chunk, nil)
+      described_class.send(:ingest_to_apollo, chunk, nil, owner: owner)
     end
   end
 

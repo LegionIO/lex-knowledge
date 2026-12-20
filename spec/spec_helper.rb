@@ -41,6 +41,15 @@ require 'legion/extensions/knowledge'
 
 Legion::Settings[:extensions][:knowledge] = Legion::Extensions::Knowledge.default_settings
 
+RSpec.shared_context 'an identified Knowledge process' do
+  let(:process_identity) { { db_principal_id: 41, db_identity_id: 73, canonical_name: 'reader' } }
+
+  before do
+    stub_const('Legion::Identity::Process', Module.new)
+    allow(Legion::Identity::Process).to receive(:identity_hash).and_return(process_identity)
+  end
+end
+
 RSpec.configure do |config|
   config.example_status_persistence_file_path = '.rspec_status'
   config.disable_monkey_patching!

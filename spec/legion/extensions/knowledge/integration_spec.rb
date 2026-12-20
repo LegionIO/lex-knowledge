@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 RSpec.describe 'End-to-end ingestion pipeline' do
+  include_context 'an identified Knowledge process'
+
   let(:tmp_dir) { Dir.mktmpdir }
 
   before do
