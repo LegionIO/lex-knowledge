@@ -65,6 +65,14 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Chunker do
       expect(result.first[:content_hash]).to eq(expected)
     end
 
+    it 'keeps a long unbroken paragraph intact across multibyte chunk boundaries' do
+      text = 'ab文🙂é' * 1000
+      chunks = chunker.chunk(sections: [section.merge(content: text)], max_tokens: 30, overlap_tokens: 0)
+      expect(chunks.map { |chunk| chunk[:content] }.join).to eq(text)
+      expect(chunks.map { |chunk| chunk[:token_count] }).to all(be <= 30)
+      expect(chunks.map { |chunk| chunk[:chunk_index] }).to eq((0...chunks.size).to_a)
+    end
+
     it 'assigns sequential chunk_index values starting at 0' do
       long_content = Array.new(20) { |i| "Paragraph number #{i} with some filler text to exceed the token limit." }.join("\n\n")
       big_section  = section.merge(content: long_content)

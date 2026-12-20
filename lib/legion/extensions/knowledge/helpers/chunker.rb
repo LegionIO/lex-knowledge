@@ -48,7 +48,7 @@ module Legion
                 end
 
                 if para.length > max_chars
-                  para.chars.each_slice(max_chars).with_index do |slice, i|
+                  para.each_char.each_slice(max_chars).with_index do |slice, i|
                     text = slice.join
                     chunks << build_chunk(section, text, chunk_idx + i)
                   end
