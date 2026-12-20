@@ -55,13 +55,13 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Chunker do
 
     it 'delegates to Apollo::Helpers::Writeback.content_hash when defined' do
       writeback = Module.new do
-        def self.content_hash(content)
+        def self.content_hash(content:, **)
           "apollo-#{Digest::MD5.hexdigest(content.to_s)}"[0, 32]
         end
       end
       stub_const('Legion::Extensions::Apollo::Helpers::Writeback', writeback)
       result = chunker.chunk(sections: [section])
-      expected = writeback.content_hash(result.first[:content])
+      expected = writeback.content_hash(content: result.first[:content])
       expect(result.first[:content_hash]).to eq(expected)
     end
 

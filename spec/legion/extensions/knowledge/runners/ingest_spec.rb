@@ -369,6 +369,18 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       expect(described_class.ingest_corpus).to include(success: true, monitors_processed: 0, files_scanned: 0)
     end
 
+    it 'reports a failed directory while keeping the counts from other scans' do
+      Dir.mktmpdir do |dir|
+        first = File.join(dir, 'first')
+        Dir.mkdir(first)
+        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).and_call_original
+        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).with(path: first).and_raise(IOError, 'scan failed')
+        File.write(File.join(dir, 'note.md'), 'Text')
+        result = described_class.ingest_corpus(monitors: [first, dir], dry_run: true, filter: false)
+        expect(result).to include(success: false, monitors_failed: 1, monitors_processed: 2, files_scanned: 1)
+      end
+    end
+
     it 'leaves the previous manifest untouched if a monitored directory is unavailable' do
       Dir.mktmpdir do |dir|
         expect(Legion::Extensions::Knowledge::Helpers::ManifestStore).not_to receive(:save)

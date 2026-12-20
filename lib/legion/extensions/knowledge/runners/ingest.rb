@@ -113,7 +113,8 @@ module Legion
               total.each_key { |k| total[k] += r[k].to_i }
             end
 
-            { success: true, monitors_processed: results.size, **total }
+            failures = results.count { |result| result[:success] != true }
+            { success: failures.zero?, monitors_processed: results.size, monitors_failed: failures, **total }
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'knowledge.ingest.ingest_monitors')
             { success: false, error: e.message }

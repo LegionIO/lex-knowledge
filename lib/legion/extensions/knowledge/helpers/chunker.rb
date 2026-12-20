@@ -83,7 +83,7 @@ module Legion
 
           def apollo_compatible_content_hash(content)
             if defined?(Legion::Extensions::Apollo::Helpers::Writeback)
-              Legion::Extensions::Apollo::Helpers::Writeback.content_hash(content)
+              Legion::Extensions::Apollo::Helpers::Writeback.content_hash(content: content)
             else
               # Fallback when apollo isn't loaded - match its MD5+normalize semantics
               # so future apollo-backed lookups still work.
