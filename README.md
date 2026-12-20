@@ -14,7 +14,7 @@ This gem implements Phase A of the knowledge pipeline:
 - **Ingest runners**: full corpus or single-file ingestion, writing chunks to Apollo
 - **Query runners**: retrieval-only or retrieval + LLM synthesis
 
-`.docx` and `.pdf` parsing are deferred to a later phase.
+Knowledge uses `Legion::Data::Extract` for Word and PDF files. It installs the `docx` reader for Word files. PDF extraction requires the optional `pdf-reader` gem.
 
 ## Usage
 
@@ -89,6 +89,9 @@ extensions:
     actors:
       watcher_interval: 300
       maintenance_interval: 21600
+    ingest:
+      batch_size: 32
+      embedding_dimensions: 1024
     local_reference:
       max_cues: 8
       max_cue_bytes: 120
@@ -136,8 +139,21 @@ is unset, the watcher and maintenance timers dispatch no work.
 The watcher expands `~` for the daemon user and scans subdirectories every
 300 seconds by default. A path without a filter includes Markdown, text,
 PDF and DOCX files. PDF and DOCX extraction requires the corresponding
-Legion Data extractors. Hidden entries and symbolic links are skipped.
+Legion Data extractors. Scans skip hidden entries, symbolic links and
+temporary Word owner files (`~$*.docx`).
 Each directory keeps its own manifest. Missing directories are left alone.
+
+For each file, Knowledge checks distinct hashes in batches of up to
+`ingest.batch_size`. Each lookup selects only live hashes for this principal.
+The embedding request uses `ingest.embedding_dimensions`, which must match
+the Apollo column width. Both settings take positive integers. Each vector
+travels with its model and embedding space. Invalid results fail the chunk.
+
+Check `success`, `files_failed` and `chunks_failed` on a scan. Duplicates
+and intentionally filtered chunks count as skipped. A failed or interrupted
+file stays pending for the next scan, which checks for chunks already stored.
+On shutdown, the active operation can finish and Knowledge saves progress
+for completed files before returning `error: :stopping`.
 
 Use only folders intended for ingestion. The configured embedding provider
 may receive document text, and Apollo may store searchable chunks.

@@ -2,6 +2,7 @@
 
 RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
   include_context 'an identified Knowledge process'
+  include_context 'a corpus writer'
 
   let(:owner) { { access_scope: 'private', identity_principal_id: 41, identity_id: 73, identity_canonical_name: 'reader' } }
 
@@ -63,9 +64,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'keeps retirement notices private' do
-      stub_const('Legion::Apollo', Module.new)
-      allow(Legion::Apollo).to receive(:started?).and_return(true)
-      expect(Legion::Apollo).to receive(:ingest).with(hash_including(**owner, source_channel: 'corpus_ingest'))
+      expect(described_class).to receive(:ingest_knowledge).with(a_string_including('Retired document'),
+                                                                 hash_including(**owner, source_channel: 'corpus_ingest')).and_return(success: true)
       described_class.ingest_corpus(path: directory)
       File.delete(file)
       expect(described_class.ingest_corpus(path: directory)).to include(files_removed: 1)
@@ -75,10 +75,11 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       dataset = double('private entries')
       stub_const('Legion::Data::Model::Apollo::Entry', Module.new)
       expect(Legion::Data::Model::Apollo::Entry).to receive(:where).with(access_scope: 'private', identity_principal_id: 41).and_return(dataset)
-      expect(dataset).to receive(:where).with(content_hash: 'one').and_return(dataset)
+      expect(dataset).to receive(:where).with(content_hash: ['one']).and_return(dataset)
       expect(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
-      expect(dataset).to receive(:any?).and_return(false)
-      expect(described_class.send(:chunk_exists?, 'one', principal_id: 41)).to be(false)
+      expect(dataset).to receive(:select_map).with(:content_hash).and_return([])
+      row = { content_hash: 'one' }
+      expect(described_class.send(:missing_chunks, chunks: [row], principal_id: 41)).to eq([row])
     end
   end
 
@@ -102,7 +103,6 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       described_class.ingest_file(file_path: file_path)
       result = described_class.ingest_file(file_path: file_path)
       expect(result[:success]).to be true
-      # Without Apollo, all chunks are :created (no dedup possible)
       expect(result[:chunks_created]).to be >= 0
     end
   end
@@ -125,104 +125,89 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
   end
 
   describe 'batch embedding' do
-    let(:file_path) { '/tmp/batch_test.md' }
-    let(:chunk_a)   do
-      { content: 'Chunk A', content_hash: 'hash_a', source_file: file_path, heading: 'H1', section_path: ['H1'], chunk_index: 0, token_count: 10 }
-    end
-    let(:chunk_b) do
-      { content: 'Chunk B', content_hash: 'hash_b', source_file: file_path, heading: 'H1', section_path: ['H1'], chunk_index: 1, token_count: 10 }
-    end
-    let(:chunks) { [chunk_a, chunk_b] }
-
-    describe '.batch_embed_chunks (via process_file)' do
-      context 'when Legion::LLM is not defined' do
-        before { hide_const('Legion::LLM') if defined?(Legion::LLM) }
-
-        it 'returns nil embeddings for all chunks without raising' do
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          expect(result).to all(include(embedding: nil))
-          expect(result.size).to eq(2)
-        end
+    let(:chunks) do
+      %w[a b a c d].map do |key|
+        { content: "Chunk #{key}", content_hash: key, source_file: '/docs/test.md', section_path: ['Notes'] }
       end
+    end
+    let(:dataset) { double('scoped entries') }
+    let(:queries) { [] }
 
-      context 'when Legion::LLM is available with embed_batch' do
-        let(:llm_double) { double('Legion::LLM') }
-
-        before do
-          stub_const('Legion::LLM', llm_double)
-          allow(llm_double).to receive(:respond_to?).with(:embed_batch).and_return(true)
-          allow(described_class).to receive(:chunk_exists?).and_return(false)
-        end
-
-        it 'calls embed_batch once (not per-chunk) for all chunks needing embed' do
-          expect(llm_double).to receive(:embed_batch)
-            .once
-            .with(['Chunk A', 'Chunk B'])
-            .and_return([{ index: 0, vector: [0.1, 0.2] }, { index: 1, vector: [0.3, 0.4] }])
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          expect(result.size).to eq(2)
-        end
-
-        it 'maps vectors to the correct chunks by index' do
-          allow(llm_double).to receive(:embed_batch)
-            .and_return([{ index: 0, vector: [0.1, 0.2] }, { index: 1, vector: [0.3, 0.4] }])
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          hash_to_embedding = result.to_h { |p| [p[:chunk][:content_hash], p[:embedding]] }
-          expect(hash_to_embedding['hash_a']).to eq([0.1, 0.2])
-          expect(hash_to_embedding['hash_b']).to eq([0.3, 0.4])
-        end
-
-        it 'assigns nil embedding for chunks whose embed result has an error key' do
-          allow(llm_double).to receive(:embed_batch)
-            .and_return([{ index: 0, vector: [0.1, 0.2] }, { index: 1, error: 'timeout' }])
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          hash_to_embedding = result.to_h { |p| [p[:chunk][:content_hash], p[:embedding]] }
-          expect(hash_to_embedding['hash_a']).to eq([0.1, 0.2])
-          expect(hash_to_embedding['hash_b']).to be_nil
-        end
-
-        it 'excludes already-existing chunks from the embed_batch call' do
-          allow(described_class).to receive(:chunk_exists?).with('hash_a', principal_id: 41).and_return(true)
-          allow(described_class).to receive(:chunk_exists?).with('hash_b', principal_id: 41).and_return(false)
-
-          expect(llm_double).to receive(:embed_batch)
-            .with(['Chunk B'])
-            .and_return([{ index: 0, vector: [0.9, 0.8] }])
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          hash_to_embedding = result.to_h { |p| [p[:chunk][:content_hash], p[:embedding]] }
-          expect(hash_to_embedding['hash_a']).to be_nil
-          expect(hash_to_embedding['hash_b']).to eq([0.9, 0.8])
-        end
-
-        it 'includes all chunks in embed_batch when force: true, even existing ones' do
-          allow(described_class).to receive(:chunk_exists?).and_return(true)
-
-          expect(llm_double).to receive(:embed_batch)
-            .with(['Chunk A', 'Chunk B'])
-            .and_return([{ index: 0, vector: [0.1, 0.2] }, { index: 1, vector: [0.3, 0.4] }])
-
-          described_class.send(:batch_embed_chunks, chunks, force: true)
-        end
-
-        it 'returns nil embeddings for all chunks when embed_batch raises' do
-          allow(llm_double).to receive(:embed_batch).and_raise(StandardError, 'connection refused')
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          expect(result).to all(include(embedding: nil))
-        end
-
-        it 'returns nil embeddings for all chunks when needs_embed is empty' do
-          allow(described_class).to receive(:chunk_exists?).and_return(true)
-          expect(llm_double).not_to receive(:embed_batch)
-
-          result = described_class.send(:batch_embed_chunks, chunks, force: false)
-          expect(result).to all(include(embedding: nil))
-        end
+    before do
+      allow(Legion::Extensions::Knowledge::Helpers::Parser).to receive(:parse).and_return([{ content: 'parsed' }])
+      allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return(chunks)
+      allow(Legion::Extensions::Knowledge::Helpers::ApolloModels).to receive(:entry).with(principal_id: 41).and_return(dataset)
+      allow(dataset).to receive(:where) do |content_hash:|
+        queries << content_hash
+        dataset
       end
+      allow(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
+      allow(dataset).to receive(:select_map).with(:content_hash) { queries.last & ['b'] }
+    end
+
+    def run_batches(**)
+      Legion::Settings.with_overlay(extensions: { knowledge: { ingest: { batch_size: 2, embedding_dimensions: 3 } } }) do
+        described_class.ingest_file(file_path: '/docs/test.md', **)
+      end
+    end
+
+    it 'looks up unique hashes in bounded batches and submits only missing chunks' do
+      expect(run_batches).to include(success: true, chunks_skipped: 2, chunks_created: 3)
+      expect(queries).to eq([%w[a b], %w[c d]])
+      expect(described_class).to have_received(:llm_embed_batch).with(['Chunk a'], dimensions: 3, task: :document).once
+      expect(described_class).to have_received(:llm_embed_batch).with(['Chunk c', 'Chunk d'], dimensions: 3, task: :document).once
+      expect(writes.map { |row| row[:content_hash] }).to eq(%w[a c d])
+    end
+
+    it 'matches out-of-order results by index and keeps their metadata' do
+      run_batches
+      expect(writes.map { |row| row[:embedding].first }).to eq([0.5, 0.5, 1.5])
+      expect(writes.map { |row| row[:embedding_provenance] }).to all(include(dimensions: 3, task: 'document'))
+    end
+
+    it 'includes existing chunks on force and bypasses the duplicate query' do
+      expect(run_batches(force: true)).to include(chunks_updated: 4, chunks_skipped: 1)
+      expect(queries).to be_empty
+      expect(writes.map { |row| row[:content_hash] }).to eq(%w[a b c d])
+    end
+
+    it 'does no embedding when all chunks exist' do
+      allow(dataset).to receive(:select_map) { queries.last }
+      expect(described_class).not_to receive(:llm_embed_batch)
+      expect(run_batches).to include(chunks_skipped: 5, success: true)
+    end
+
+    it 'skips known digests padded by the PostgreSQL CHAR column on retry' do
+      allow(dataset).to receive(:select_map) { queries.last.map { |digest| digest.ljust(64) } }
+      expect(described_class).not_to receive(:llm_embed_batch)
+      expect(run_batches).to include(chunks_skipped: 5, chunks_created: 0, success: true)
+      expect(writes).to be_empty
+    end
+
+    it 'preserves successful results when an item in the batch fails' do
+      allow(described_class).to receive(:llm_embed_batch).and_return([document_embedding(index: 0, dimensions: 3), { index: 1, error: 'timeout' }])
+      expect(run_batches(force: true)).to include(success: false, chunks_failed: 2, chunks_updated: 2)
+      expect(writes.map { |row| row[:content_hash] }).to eq(%w[a c])
+    end
+
+    it 'reports a provider failure without calling Apollo with an empty vector' do
+      allow(described_class).to receive(:llm_embed_batch).and_raise(Legion::LLM::LLMError, 'offline')
+      expect(run_batches).to include(success: false, chunks_created: 0, chunks_failed: 3)
+      expect(writes).to be_empty
+    end
+
+    it 'does not claim persistence without the optional LLM' do
+      hide_const('Legion::LLM')
+      expect(run_batches).to include(success: false, chunks_failed: 3)
+      expect(writes).to be_empty
+    end
+
+    it 'uses individual document embeddings with the same dimensions on single-item providers' do
+      stub_const('Legion::LLM', Module.new)
+      allow(Legion::LLM).to receive(:embed)
+      allow(described_class).to receive(:llm_embed) { document_embedding(index: 0, dimensions: 3) }
+      expect(run_batches).to include(success: true, chunks_created: 3)
+      expect(described_class).to have_received(:llm_embed).with('Chunk c', dimensions: 3, task: :document).once
     end
   end
 
@@ -233,24 +218,20 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     let(:chunk_b) do
       { content: 'Boilerplate navigation text', content_hash: 'hash_b', source_file: '/tmp/a.md', chunk_index: 1 }
     end
-    let(:llm_double) { double('Legion::LLM') }
 
     before do
-      described_class.send(:filter_cache).clear
       allow(described_class).to receive(:settings).and_return(
-        ingest: { filter_prompt: 'Keep useful architecture notes only.', filter_threshold: 0.7 }
+        ingest: { filter_prompt: 'Keep useful architecture notes only.', filter_threshold: 0.7, batch_size: 2 }
       )
-      stub_const('Legion::LLM', llm_double)
-      allow(llm_double).to receive(:respond_to?).with(:structured).and_return(true)
     end
 
     it 'drops chunks whose structured filter result is not relevant enough' do
-      allow(llm_double).to receive(:structured).and_return(
+      allow(described_class).to receive(:llm_structured).and_return(
         { data: { relevant: true, confidence: 0.9, reason: 'useful' } },
         { data: { relevant: false, confidence: 0.2, reason: 'noise' } }
       )
 
-      filtered = described_class.send(:filter_chunks, [chunk_a, chunk_b], filter: true)
+      filtered = described_class.send(:filter_chunks, chunks: [chunk_a, chunk_b], filter: true)
 
       expect(filtered).to eq([chunk_a])
     end
@@ -258,21 +239,21 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     it 'caches filter results by content hash' do
       duplicate = chunk_a.merge(content: 'Useful architecture notes repeated')
 
-      allow(llm_double).to receive(:structured).and_return(
+      allow(described_class).to receive(:llm_structured).and_return(
         { data: { relevant: true, confidence: 0.9, reason: 'useful' } },
         { data: { relevant: false, confidence: 0.2, reason: 'noise' } }
       )
 
-      filtered = described_class.send(:filter_chunks, [chunk_a, duplicate, chunk_b], filter: true)
+      filtered = described_class.send(:filter_chunks, chunks: [chunk_a, duplicate, chunk_b], filter: true)
 
       expect(filtered).to eq([chunk_a, duplicate])
-      expect(llm_double).to have_received(:structured).twice
+      expect(described_class).to have_received(:llm_structured).twice
     end
 
     it 'bypasses the LLM when filter is disabled' do
-      expect(llm_double).not_to receive(:structured)
+      expect(described_class).not_to receive(:llm_structured)
 
-      filtered = described_class.send(:filter_chunks, [chunk_a, chunk_b], filter: false)
+      filtered = described_class.send(:filter_chunks, chunks: [chunk_a, chunk_b], filter: false)
 
       expect(filtered).to eq([chunk_a, chunk_b])
     end
@@ -281,18 +262,17 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       allow(Legion::Extensions::Knowledge::Helpers::Parser).to receive(:parse).and_return([{ content: 'parsed' }])
       allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return([chunk_a, chunk_b])
       allow(described_class).to receive(:filter_chunks).and_return([chunk_a])
-      allow(described_class).to receive(:batch_embed_chunks).with([chunk_a], force: false, owner: owner)
-                                                            .and_return([{ chunk: chunk_a, embedding: nil, exists: false }])
+      allow(described_class).to receive(:batch_embed_chunks).with(chunks: [chunk_a]).and_return(0 => document_embedding(index: 0, dimensions: 2))
       allow(described_class).to receive(:upsert_chunk_with_embedding).and_return(:created)
 
-      result = described_class.send(:process_file, '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: true)
+      result = described_class.send(:process_file, file_path: '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: true)
 
-      expect(result).to eq({ created: 1, skipped: 1, updated: 0 })
+      expect(result).to eq({ created: 1, skipped: 1, updated: 0, failed: 0 })
     end
 
     it 'accepts filter false on the public single-file ingest runner' do
       allow(described_class).to receive(:process_file)
-        .with('/tmp/a.md', owner: owner, dry_run: false, force: false, filter: false)
+        .with(file_path: '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: false)
         .and_return({ created: 1, skipped: 0, updated: 0 })
 
       result = described_class.ingest_file(file_path: '/tmp/a.md', filter: false)
@@ -314,7 +294,6 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'chunks and embeds string content' do
-      allow(Legion::LLM).to receive(:embed_batch).and_return([]) if defined?(Legion::LLM)
       result = described_class.ingest_content(content: 'Short text content for testing.', source_type: :text)
       expect(result[:status]).to eq(:ingested)
     end
@@ -332,76 +311,63 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         token_count:  9
       }
     end
-    let(:embedding) { [0.1, 0.2, 0.3] }
+    let(:embedding) { document_embedding(index: 0, dimensions: 1024) }
 
-    context 'when dry_run: true' do
-      it 'returns :created without contacting apollo' do
-        expect(described_class).not_to receive(:ingest_to_apollo)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding, dry_run: true)
-        expect(outcome).to eq(:created)
-      end
+    it 'does no lookups or writes on a dry run' do
+      expect(described_class).not_to receive(:missing_chunks)
+      expect(described_class).not_to receive(:ingest_to_apollo)
+      expect(described_class.send(:process_sections, sections: [chunk], owner: owner, dry_run: true, force: false, filter: false))
+        .to include(created: 1, failed: 0)
     end
 
-    context 'when Legion::Extensions::Apollo is not defined' do
-      before { hide_const('Legion::Extensions::Apollo') if defined?(Legion::Extensions::Apollo) }
-
-      it 'returns :created' do
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
-        expect(outcome).to eq(:created)
-      end
+    it 'reports a missing Apollo writer as a failure' do
+      hide_const('Legion::Extensions::Apollo')
+      expect(described_class.ingest_content(content: 'unwritten')).to include(status: :failed)
     end
 
     context 'when apollo is defined' do
-      before { stub_const('Legion::Extensions::Apollo', Module.new) }
-
-      it 'returns :skipped when exists is true and force is false' do
-        expect(described_class).not_to receive(:ingest_to_apollo)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding, exists: true)
-        expect(outcome).to eq(:skipped)
+      it 'counts a duplicate reported by Apollo as skipped' do
+        allow(described_class).to receive(:ingest_to_apollo).and_return(success: true, deduped: true)
+        expect(described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)).to eq(:skipped)
       end
 
       it 'returns :created when handle_ingest returns a success hash' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ success: true, entry_id: 42 })
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
+        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
         expect(outcome).to eq(:created)
       end
 
       it 'returns :updated when force: true and handle_ingest succeeds' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ success: true, entry_id: 42 })
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding, force: true, exists: true)
+        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: true)
         expect(outcome).to eq(:updated)
       end
 
-      it 'returns :skipped and emits a warn log when handle_ingest returns success: false' do
+      it 'returns :failed and emits a warn log when handle_ingest returns success: false' do
         allow(described_class).to receive(:ingest_to_apollo)
           .and_return({ success: false, error: 'PG::StringDataRightTruncation' })
-        expect(described_class.log).to receive(:warn).with(/apollo persistence not confirmed/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
-        expect(outcome).to eq(:skipped)
+        expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
+        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        expect(outcome).to eq(:failed)
       end
 
-      it 'returns :skipped when handle_ingest returns a non-Hash result' do
+      it 'returns :failed when handle_ingest returns a non-Hash result' do
         allow(described_class).to receive(:ingest_to_apollo).and_return(nil)
-        expect(described_class.log).to receive(:warn).with(/non-hash result class=NilClass/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
-        expect(outcome).to eq(:skipped)
+        expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
+        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        expect(outcome).to eq(:failed)
       end
 
-      it 'returns :skipped when handle_ingest returns a hash without success' do
+      it 'returns :failed when handle_ingest returns a hash without success' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ entry_id: 42 })
-        expect(described_class.log).to receive(:warn).with(/apollo persistence not confirmed/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
-        expect(outcome).to eq(:skipped)
+        expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
+        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        expect(outcome).to eq(:failed)
       end
 
-      it 'returns :skipped and logs when ingest_to_apollo raises' do
-        allow(described_class).to receive(:ingest_to_apollo).and_raise(StandardError, 'boom')
-        expect(described_class).to receive(:handle_exception).with(
-          instance_of(StandardError),
-          hash_including(level: :warn, operation: 'knowledge.ingest.upsert_chunk')
-        )
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk, embedding)
-        expect(outcome).to eq(:skipped)
+      it 'surfaces programming errors from the writer' do
+        allow(described_class).to receive(:ingest_to_apollo).and_raise(NoMethodError, 'broken writer')
+        expect { described_class.ingest_content(content: 'sample') }.to raise_error(NoMethodError, /broken writer/)
       end
     end
   end
@@ -438,7 +404,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         )
       ).and_return({ success: true })
 
-      described_class.send(:ingest_to_apollo, chunk, nil, owner: owner)
+      described_class.send(:ingest_to_apollo, chunk: chunk, embedding: document_embedding(index: 0, dimensions: 1024), owner: owner)
     end
   end
 
@@ -489,8 +455,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
           expect(actor.enabled?).to be(true)
           expect(actor.args[:monitors].map { |item| item[:path] }).to eq([first, second])
           expect(Legion::Extensions::Knowledge::Runners::Monitor.monitor_status).to include(total_files: 2)
-          expect(described_class).to receive(:process_file).with(File.join(first, 'notes.MD'), any_args).and_call_original
-          expect(described_class).to receive(:process_file).with(File.join(second, 'plain.txt'), any_args).and_call_original
+          expect(described_class).to receive(:process_file).with(hash_including(file_path: File.join(first, 'notes.MD'))).and_call_original
+          expect(described_class).to receive(:process_file).with(hash_including(file_path: File.join(second, 'plain.txt'))).and_call_original
           expect(described_class.ingest_corpus(**actor.args, dry_run: true, filter: false))
             .to include(success: true, files_scanned: 2, monitors_processed: 2)
         end
@@ -557,6 +523,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'reports removed files when a file is deleted' do
+      allow(described_class).to receive(:ingest_knowledge).and_return(success: true)
       described_class.ingest_corpus(path: tmp_dir)
       File.delete(File.join(tmp_dir, 'b.md'))
       result = described_class.ingest_corpus(path: tmp_dir)

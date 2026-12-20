@@ -11,20 +11,24 @@ module Legion
 
           module_function
 
-          def scan(path:, extensions: %w[.md .txt .docx .pdf])
+          def scan(path:, extensions: %w[.md .txt .docx .pdf], **, &)
             results = []
             suffixes = extensions.map { |extension| ".#{extension.to_s.strip.delete_prefix('.').downcase}" }
-            walk(path, suffixes, results)
+            walk(path, suffixes, results, &)
             results
           end
 
-          def walk(entry, extensions, results)
+          def walk(entry, extensions, results, &)
+            yield if block_given?
             basename = ::File.basename(entry)
             return if basename.start_with?('.') || ::File.symlink?(entry)
 
             if ::File.directory?(entry)
-              ::Dir.children(entry).each { |c| walk(::File.join(entry, c), extensions, results) }
+              ::Dir.children(entry).each { |c| walk(::File.join(entry, c), extensions, results, &) }
             elsif ::File.file?(entry) && extensions.include?(::File.extname(entry).downcase)
+              # Word writes a non-document owner file beside an open document.
+              return if basename.start_with?('~$') && ::File.extname(basename).casecmp?('.docx')
+
               results << build_entry(entry)
             end
           rescue Errno::EPERM, Errno::EACCES, Errno::ELOOP, Errno::ENOENT => e
@@ -32,7 +36,7 @@ module Legion
           end
           private_class_method :walk
 
-          def diff(current:, previous:)
+          def diff(current:, previous:, **)
             current_map  = current.to_h { |e| [e[:path], e[:sha256]] }
             previous_map = previous.to_h { |e| [e[:path], e[:sha256]] }
 

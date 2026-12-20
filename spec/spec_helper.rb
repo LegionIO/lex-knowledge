@@ -10,6 +10,8 @@ module Legion
   module Extensions
     module Helpers
       module Lex; end
+      module LLM; end
+      module Knowledge; end
     end
 
     module Core; end
@@ -47,6 +49,32 @@ RSpec.shared_context 'an identified Knowledge process' do
   before do
     stub_const('Legion::Identity::Process', Module.new)
     allow(Legion::Identity::Process).to receive(:identity_hash).and_return(process_identity)
+  end
+end
+
+RSpec.shared_context 'a corpus writer' do
+  let(:writes) { [] }
+
+  def document_embedding(index:, dimensions:, **)
+    space = { provider: 'fixture', model: 'test', instance: 'local', task: 'document',
+              identity_source: 'instance', model_revision: nil, space_id: 'a' * 64,
+              prefixes: { document: '', query: '' }, normalization: 'none', dimensions: dimensions }
+    { index: index, vector: Array.new(dimensions, index + 0.5), embedding_provenance: space }
+  end
+
+  before do
+    stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new)
+    allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest) do |**payload|
+      writes << payload
+      { success: true, entry_id: writes.size }
+    end
+    stub_const('Legion::LLM', Module.new)
+    stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+    allow(Legion::LLM).to receive(:embed_batch)
+    allow(Legion::LLM).to receive(:structured)
+    allow(Legion::Extensions::Knowledge::Runners::Ingest).to receive(:llm_embed_batch) do |texts, dimensions:, **|
+      texts.each_index.map { |index| document_embedding(index: index, dimensions: dimensions) }.reverse
+    end
   end
 end
 

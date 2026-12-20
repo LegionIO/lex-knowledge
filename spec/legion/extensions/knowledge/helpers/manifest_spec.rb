@@ -36,6 +36,16 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
       end
     end
 
+    it 'skips temporary Word owner files while retaining regular documents and other file types' do
+      Dir.mktmpdir do |dir|
+        %w[report.docx ~$report.docx ~$OTHER.DOCX ~$note.txt].each do |name|
+          File.write(File.join(dir, name), 'fixture')
+        end
+        entries = manifest.scan(path: dir)
+        expect(entries.map { |item| File.basename(item[:path]) }).to contain_exactly('report.docx', '~$note.txt')
+      end
+    end
+
     it 'computes a non-empty sha256 digest for each file' do
       Dir.mktmpdir do |dir|
         File.write(File.join(dir, 'doc.txt'), 'content')

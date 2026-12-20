@@ -3,31 +3,31 @@
 require 'legion/logging'
 require 'legion/settings'
 require 'legion/json'
-require_relative 'knowledge/version'
-require_relative 'knowledge/helpers/manifest'
-require_relative 'knowledge/helpers/manifest_store'
-require_relative 'knowledge/helpers/parser'
+require 'legion/extensions/knowledge/version'
+require 'legion/extensions/knowledge/helpers/manifest'
+require 'legion/extensions/knowledge/helpers/manifest_store'
+require 'legion/extensions/knowledge/helpers/parser'
 require 'legion/extensions/knowledge/helpers/local_reference'
-require_relative 'knowledge/helpers/chunker'
-require_relative 'knowledge/helpers/apollo_models'
-require_relative 'knowledge/runners/ingest'
-require_relative 'knowledge/runners/query'
-require_relative 'knowledge/runners/corpus'
-require_relative 'knowledge/runners/maintenance'
-require_relative 'knowledge/runners/monitor'
-require_relative 'knowledge/client'
+require 'legion/extensions/knowledge/helpers/chunker'
+require 'legion/extensions/knowledge/helpers/apollo_models'
+require 'legion/extensions/knowledge/runners/ingest'
+require 'legion/extensions/knowledge/runners/query'
+require 'legion/extensions/knowledge/runners/corpus'
+require 'legion/extensions/knowledge/runners/maintenance'
+require 'legion/extensions/knowledge/runners/monitor'
+require 'legion/extensions/knowledge/client'
 
 if Legion.const_defined?(:Transport, false)
-  require_relative 'knowledge/transport/exchanges/knowledge'
-  require_relative 'knowledge/transport/queues/ingest'
-  require_relative 'knowledge/transport/messages/ingest_message'
-  require_relative 'knowledge/transport/messages/monitor_reload'
+  require 'legion/extensions/knowledge/transport/exchanges/knowledge'
+  require 'legion/extensions/knowledge/transport/queues/ingest'
+  require 'legion/extensions/knowledge/transport/messages/ingest_message'
+  require 'legion/extensions/knowledge/transport/messages/monitor_reload'
 end
 
-require_relative 'knowledge/actors/corpus_watcher'
-require_relative 'knowledge/actors/maintenance_runner'
+require 'legion/extensions/knowledge/actors/corpus_watcher'
+require 'legion/extensions/knowledge/actors/maintenance_runner'
 
-require_relative 'knowledge/actors/corpus_ingest'
+require 'legion/extensions/knowledge/actors/corpus_ingest'
 
 module Legion
   module Extensions
@@ -60,8 +60,10 @@ module Legion
             neighbor_radius: 1
           },
           ingest:          {
-            filter_prompt:    nil,
-            filter_threshold: 0.5
+            batch_size:           32,
+            embedding_dimensions: 1024,
+            filter_prompt:        nil,
+            filter_threshold:     0.5
           },
           maintenance:     {
             stale_threshold:      0.3,

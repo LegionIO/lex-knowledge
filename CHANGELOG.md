@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.20] - 2026-12-19
+
+### Fixed
+- Skip temporary Word owner files (`~$*.docx`) during corpus scans so opening a document no longer causes a ZIP extraction failure.
+
+## [0.6.19] - 2026-12-19
+
+### Fixed
+- Install the `docx` reader with Knowledge so the default corpus scan can extract Word documents through `Legion::Data::Extract`.
+
+## [0.6.18] - 2026-12-19
+
+### Fixed
+- Check distinct chunk hashes in bounded batches for the current owner. Request the configured embedding width and send Apollo each vector with its matching provenance.
+- Recognize shorter hashes padded by PostgreSQL so retries only embed missing chunks.
+- Stop scans between operations on shutdown. Keep failed and interrupted files eligible for retry, preserve completed files, and report extraction, embedding and write failures.
+
 ## [0.6.17] - 2026-12-18
 
 ### Fixed

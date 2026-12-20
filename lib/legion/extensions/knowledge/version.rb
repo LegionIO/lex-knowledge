@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Knowledge
-      VERSION = '0.6.17'
+      VERSION = '0.6.20'
     end
   end
 end

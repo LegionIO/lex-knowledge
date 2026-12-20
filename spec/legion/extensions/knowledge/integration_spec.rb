@@ -2,6 +2,7 @@
 
 RSpec.describe 'End-to-end ingestion pipeline' do
   include_context 'an identified Knowledge process'
+  include_context 'a corpus writer'
 
   let(:tmp_dir) { Dir.mktmpdir }
 
@@ -37,11 +38,13 @@ RSpec.describe 'End-to-end ingestion pipeline' do
     expect(result[:chunks_created]).to be >= 2
   end
 
-  it 're-ingesting same corpus does not duplicate (without Apollo, all are :created)' do
+  it 'does not resubmit confirmed files on the next pass' do
     first  = Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: tmp_dir)
     second = Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: tmp_dir)
     expect(second[:success]).to be true
     expect(second[:files_scanned]).to eq(first[:files_scanned])
+    expect(second[:chunks_created]).to eq(0)
+    expect(writes.size).to eq(first[:chunks_created])
   end
 
   it 'stats match actual corpus' do

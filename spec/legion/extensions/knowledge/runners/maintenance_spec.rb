@@ -2,6 +2,7 @@
 
 RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
   include_context 'an identified Knowledge process'
+  include_context 'a corpus writer'
 
   let(:tmp_dir)   { Dir.mktmpdir }
   let(:store_dir) { Dir.mktmpdir }

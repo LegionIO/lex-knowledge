@@ -50,7 +50,8 @@ module Legion
             sections.empty? ? [{ heading: ::File.basename(file_path, '.*'), section_path: [], content: content.strip, source_file: file_path }] : sections
           end
 
-          def extract_via_data(file_path:)
+          def extract_via_data(file_path:, **)
+            # Data added Extract in 1.6.6. Standalone Knowledge still supports Data 1.5.
             return [{ error: 'unsupported format', source_file: file_path }] unless defined?(::Legion::Data::Extract)
 
             result = ::Legion::Data::Extract.extract(file_path, type: :auto)
@@ -58,7 +59,7 @@ module Legion
 
             heading = ::File.basename(file_path, '.*')
             [{ heading: heading, section_path: [], content: result[:text].strip, source_file: file_path }]
-          rescue StandardError => e
+          rescue IOError, SystemCallError, EncodingError => e
             handle_exception(e, level: :warn, operation: 'knowledge.parser.extract_via_data', file_path: file_path)
             [{ error: 'extraction_failed', source_file: file_path, detail: e.message }]
           end
