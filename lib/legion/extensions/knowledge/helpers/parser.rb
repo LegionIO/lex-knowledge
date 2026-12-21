@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require 'legion/data'
+require 'legion/data/extract/handlers/docx'
+require 'legion/data/extract/handlers/pdf'
+
 module Legion
   module Extensions
     module Knowledge
@@ -9,7 +13,7 @@ module Legion
 
           module_function
 
-          def parse(file_path:)
+          def parse(file_path:, **)
             ext = ::File.extname(file_path).downcase
 
             case ext
@@ -24,7 +28,7 @@ module Legion
             end
           end
 
-          def parse_markdown(file_path:)
+          def parse_markdown(file_path:, **)
             content = ::File.read(file_path, encoding: 'utf-8')
             sections        = []
             current_heading = ::File.basename(file_path, '.*')
@@ -51,9 +55,6 @@ module Legion
           end
 
           def extract_via_data(file_path:, **)
-            # Data added Extract in 1.6.6. Standalone Knowledge still supports Data 1.5.
-            return [{ error: 'unsupported format', source_file: file_path }] unless defined?(::Legion::Data::Extract)
-
             result = ::Legion::Data::Extract.extract(file_path, type: :auto)
             return [{ error: 'extraction_failed', source_file: file_path, detail: result }] unless result.is_a?(Hash) && result[:text]
 
@@ -64,7 +65,7 @@ module Legion
             [{ error: 'extraction_failed', source_file: file_path, detail: e.message }]
           end
 
-          def parse_text(file_path:)
+          def parse_text(file_path:, **)
             content = ::File.read(file_path, encoding: 'utf-8')
             heading = ::File.basename(file_path, '.*')
 

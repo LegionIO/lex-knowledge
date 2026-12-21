@@ -104,7 +104,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
       end
       runners_mod.const_set(:Knowledge, knowledge_mod)
       stub_const('Legion::Extensions::Apollo::Runners', runners_mod)
-      allow(Legion::Extensions::Knowledge::Helpers::ApolloModels).to receive(:entry_available?).and_return(true)
+      allow(Legion::Data).to receive(:connected?).and_return(true)
     end
 
     it 'leaves retrieval results unchanged by default' do
@@ -160,6 +160,26 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
                                       ])
 
       expect(expanded.map { |chunk| chunk[:id] }).to eq([1, 2, 3])
+    end
+  end
+
+  describe 'answer synthesis' do
+    before do
+      stub_const('Legion::LLM', Module.new)
+      stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+    end
+
+    it 'sends the prompt through the native LLM helper only when requested' do
+      expect(described_class).to receive(:llm_chat).with('notes', caller: { extension: 'lex-knowledge' }).once.and_return(content: 'answer')
+      expect(described_class.query(question: 'notes', synthesize: false)[:answer]).to be_nil
+      expect(described_class.query(question: 'notes')[:answer]).to eq('answer')
+    end
+
+    it 'keeps retrieval available on a provider error while surfacing programming errors' do
+      allow(described_class).to receive(:llm_chat).and_raise(Legion::LLM::LLMError, 'offline')
+      expect(described_class.query(question: 'notes')).to include(success: true, answer: nil)
+      allow(described_class).to receive(:llm_chat).and_raise(NoMethodError, 'broken provider')
+      expect { described_class.query(question: 'notes') }.to raise_error(NoMethodError, /broken provider/)
     end
   end
 

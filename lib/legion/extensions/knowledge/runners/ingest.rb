@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/knowledge/helpers/apollo_models'
+require 'legion/extensions/knowledge/helpers/corpus_identity'
 require 'securerandom'
+require 'legion/data'
 require 'sequel'
 require 'timeout'
 
@@ -45,13 +46,16 @@ module Legion
 
           def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, **)
             monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
-            owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
             return { success: false, error: 'identity_required' } if !dry_run && owner.empty? && (path || monitors.any?)
 
-            return ingest_corpus_path(path: path, owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
+            return ingest_corpus_path(path: ::File.expand_path(path), owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
 
             if scheduled
-              rate = settings[:actors][:watcher_operations_per_second]
+              actors = settings[:actors]
+              raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
+
+              rate = actors[:watcher_operations_per_second]
               raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
 
               watch = { rate: rate }
@@ -77,7 +81,12 @@ module Legion
             stop_reasons = %i[stopping storage_unavailable]
             current.each do |entry|
               next unless pending.include?(entry[:path])
-              break unless wait_for_io(watch: watch)
+
+              unless wait_for_io(watch: watch)
+                result[:success] = false
+                result[:error] = :stopping
+                break
+              end
 
               file = process_file(file_path: entry[:path], owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
               record_file!(result: result, completed: completed, entry: entry, file: file)
@@ -137,7 +146,7 @@ module Legion
             return true if Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
             return false unless watch
 
-            settings[:enabled] == false || !Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.include?(watch[:monitor])
+            !settings[:enabled] || !Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.include?(watch[:monitor])
           end
           private_class_method :stopping?
 
@@ -197,18 +206,18 @@ module Legion
           private_class_method :monitor_path
 
           def ingest_content(content:, source_type: :text, metadata: {}, **)
-            owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
-            return { status: :failed, error: 'identity_required' } if owner.empty?
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
+            return { success: false, status: :failed, error: 'identity_required' } if owner.empty?
 
             section = { content: content, heading: source_type.to_s, section_path: [source_type.to_s],
                         source_file: "content://#{source_type}/#{SecureRandom.uuid}" }
             result = process_sections(sections: [section], owner: owner, dry_run: false, filter: true, force: false)
-            { status: result[:error] ? :failed : :ingested, error: result[:error], chunks: result[:created],
+            { success: result[:error].nil?, status: result[:error] ? :failed : :ingested, error: result[:error], chunks: result[:created],
               source_type: source_type, metadata: metadata }.compact
           end
 
           def ingest_file(file_path:, force: false, filter: true, **)
-            owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
             return { success: false, error: 'identity_required' } if owner.empty?
 
             file = process_file(file_path: file_path, owner: owner, dry_run: false, force: force, filter: filter)
@@ -274,7 +283,7 @@ module Legion
               if embedding
                 return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
-                outcome = upsert_chunk_with_embedding(chunk: chunk, embedding: embedding, owner: owner, force: force)
+                outcome = write_chunk(chunk: chunk, embedding: embedding, owner: owner, force: force)
                 total[outcome] += 1
                 total[:error] = :write_failed if outcome == :failed
               else
@@ -286,12 +295,12 @@ module Legion
           private_class_method :write_batch
 
           def missing_chunks(chunks:, principal_id:, **)
-            entries = Legion::Extensions::Knowledge::Helpers::ApolloModels.entry(principal_id: principal_id)
-            return chunks unless entries
+            return chunks unless Legion::Data.connected?
 
             keys = chunks.map { |chunk| chunk[:content_hash] }
             # PostgreSQL pads shorter digests in CHAR(64). Keep the indexed predicate unchanged.
-            present = entries.where(content_hash: keys).exclude(status: 'archived').select_map(:content_hash).to_set(&:rstrip)
+            present = Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id, content_hash: keys)
+                                                        .exclude(status: 'archived').select_map(:content_hash).to_set(&:rstrip)
             chunks.reject { |chunk| present.include?(chunk[:content_hash]) }
           end
           private_class_method :missing_chunks
@@ -408,7 +417,7 @@ module Legion
           end
           private_class_method :valid_provenance?
 
-          def upsert_chunk_with_embedding(chunk:, embedding:, owner:, force:, **)
+          def write_chunk(chunk:, embedding:, owner:, force:, **)
             result = ingest_to_apollo(chunk: chunk, embedding: embedding, owner: owner)
             unless result.is_a?(Hash) && result[:success] == true
               log.warn('[knowledge][ingest] Apollo did not confirm persistence')
@@ -418,7 +427,7 @@ module Legion
 
             force ? :updated : :created
           end
-          private_class_method :upsert_chunk_with_embedding
+          private_class_method :write_chunk
 
           def ingest_to_apollo(chunk:, embedding:, owner:, **)
             return { success: false, error: 'identity_required' } if owner.empty?

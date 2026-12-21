@@ -8,7 +8,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
   let(:store_dir) { Dir.mktmpdir }
 
   before do
-    stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', store_dir)
+    Legion::Settings[:extensions][:knowledge][:manifest_directory] = store_dir
     File.write(File.join(tmp_dir, 'alpha.md'), "# Alpha\n\nFirst document content.")
     File.write(File.join(tmp_dir, 'beta.md'),  "# Beta\n\nSecond document content.")
   end
@@ -39,7 +39,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
         expect(result[:total_manifest_files]).to eq(2)
       end
 
-      it 'reports total_apollo_chunks as zero when Legion::Data::Model::ApolloEntry is not defined' do
+      it 'reports total_apollo_chunks as zero when Data is disconnected' do
         result = described_class.detect_orphans(path: tmp_dir)
         expect(result[:total_apollo_chunks]).to eq(0)
       end
@@ -75,27 +75,16 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
     end
   end
 
-  describe '.count_apollo_chunks' do
-    let(:entry_model) { class_double('Legion::Data::Model::Apollo::Entry') }
-    let(:dataset) { instance_double('ApolloEntryDataset') }
-    let(:tags_op) { instance_double('Sequel::Postgres::PGArrayOp') }
-
-    before do
-      hide_const('Legion::Data::Model::ApolloEntry') if defined?(Legion::Data::Model::ApolloEntry)
-      stub_const('Legion::Data::Model::Apollo::Entry', entry_model)
-      stub_const('Sequel', Module.new) unless defined?(Sequel)
-      allow(Sequel).to receive(:pg_array).with(['document_chunk']).and_return(['document_chunk'])
-      allow(Sequel).to receive(:pg_array_op).with(:tags).and_return(tags_op)
-      allow(tags_op).to receive(:contains).with(['document_chunk']).and_return(:document_chunk_filter)
-      allow(entry_model).to receive(:where).with(access_scope: 'private', identity_principal_id: 41).and_return(dataset)
-      allow(dataset).to receive(:where).with(:document_chunk_filter).and_return(dataset)
-      allow(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
-      allow(dataset).to receive(:count).and_return(7)
-    end
-
-    it 'counts chunks through the namespaced Apollo entry model' do
-      expect(described_class.send(:count_apollo_chunks)).to eq(7)
-    end
+  it 'counts private chunks through the namespaced model and ignores other directories' do
+    allow(Legion::Data).to receive(:connected?).and_return(true)
+    stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
+    chunks = double('private chunks')
+    expect(Legion::Data::Model::Apollo::Entry).to receive(:where)
+      .with(access_scope: 'private', identity_principal_id: 41, source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
+      .and_return(chunks)
+    allow(chunks).to receive(:exclude).and_return(chunks)
+    expect(chunks).to receive(:select_map).and_return(([File.join(tmp_dir, 'notes.txt')] * 7) + [File.join("#{tmp_dir}-other", 'extra.txt')])
+    expect(described_class.detect_orphans(path: tmp_dir)).to include(total_apollo_chunks: 7, orphan_count: 1)
   end
 
   describe '.cleanup_orphans' do
@@ -139,7 +128,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
   end
 
   describe '.reindex' do
-    it 'deletes the manifest sidecar and re-ingests the corpus' do
+    it 're-ingests the corpus without discarding its last valid checkpoint' do
       Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: tmp_dir)
 
       store_path = Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: tmp_dir)
@@ -214,7 +203,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
       end
     end
 
-    context 'Apollo section when Legion::Data::Model::ApolloEntry is not defined' do
+    context 'Apollo section when Data is disconnected' do
       it 'returns total_chunks of 0' do
         result = described_class.health(path: tmp_dir)
         expect(result[:apollo][:total_chunks]).to eq(0)
@@ -283,7 +272,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
 
     context 'error handling' do
       it 'returns success: false when an error is raised' do
-        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).and_raise(RuntimeError, 'boom')
+        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).and_raise(IOError, 'boom')
         result = described_class.health(path: tmp_dir)
         expect(result[:success]).to be false
         expect(result[:error]).to eq('boom')
@@ -299,16 +288,14 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
     end
 
     it 'uses settings corpus_path when path is nil and settings are present' do
-      allow(described_class).to receive(:settings).and_return(Legion::Extensions::Knowledge.default_settings)
+      Legion::Settings[:extensions][:knowledge][:corpus_path] = ''
       result = described_class.health(path: nil)
       expect(result[:success]).to be false
       expect(result[:error]).to eq('corpus_path is required')
     end
 
     it 'falls back to settings corpus_path when set' do
-      allow(described_class).to receive(:settings).and_return(
-        Legion::Extensions::Knowledge.default_settings.merge(corpus_path: Dir.pwd)
-      )
+      Legion::Settings[:extensions][:knowledge][:corpus_path] = tmp_dir
       result = described_class.health(path: nil)
       expect(result[:success]).to be true
       expect(result).to include(:local, :apollo, :sync)

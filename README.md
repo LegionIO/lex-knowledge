@@ -18,6 +18,10 @@ Knowledge uses `Legion::Data::Extract` for Word and PDF files. It installs the `
 
 ## Usage
 
+Run these examples after the LegionIO host has loaded its extension helpers
+and established a process identity. The local reference matcher below can
+also run independently.
+
 ```ruby
 require 'legion/extensions/knowledge'
 
@@ -79,13 +83,19 @@ local owner review.
 ## Configuration
 
 The extension reads `extensions.knowledge` through the native settings helper.
-The following values are the defaults.
+`Legion::Extensions::Knowledge.default_settings` supplies defaults both in the
+host and when GAIA loads the local reference matcher on its own. Existing
+configuration wins, including explicit empty lists, zero rates and disabled timers.
 
 ```yaml
 extensions:
   knowledge:
+    enabled: true
     monitors: []
     corpus_path: null
+    manifest_directory: ~/.legionio/knowledge
+    scan_extensions: [".md", ".txt", ".docx", ".pdf"]
+    monitor_extensions: [".md", ".txt"]
     actors:
       watcher_interval: 300
       watcher_operations_per_second: 0
@@ -93,6 +103,12 @@ extensions:
     ingest:
       batch_size: 32
       embedding_dimensions: 1024
+      filter_prompt: null
+      filter_threshold: 0.5
+    maintenance:
+      stale_threshold: 0.3
+      cold_chunk_days: 7
+      quality_report_limit: 10
     local_reference:
       max_cues: 8
       max_cue_bytes: 120
@@ -104,6 +120,7 @@ extensions:
       overlap_tokens: 128
     query:
       top_k: 5
+      neighbor_radius: 1
 ```
 
 ### Watching directories
@@ -142,7 +159,11 @@ The watcher expands `~` for the daemon user and scans subdirectories every
 PDF and DOCX files. PDF and DOCX extraction requires the corresponding
 Legion Data extractors. Scans skip hidden entries, symbolic links and
 temporary Word owner files (`~$*.docx`).
-Each directory keeps its own manifest. Missing directories are left alone.
+Use `scan_extensions` for unfiltered scans and `monitor_extensions` for
+directories registered through `add_monitor` without an explicit file list.
+A monitor’s own `extensions` list takes precedence. Each directory and
+principal has a separate checkpoint under `manifest_directory`. Scans leave
+offline directories alone.
 
 Set `extensions.knowledge.actors.watcher_operations_per_second` to a positive
 integer to space out file hashes, parsing, filter calls, duplicate checks,
@@ -188,13 +209,27 @@ cue must fit in one excerpt. Leave at least four bytes between `excerpt_bytes`
 and `overlap_bytes` so that every window advances by a complete UTF-8 character.
 Invalid limits raise `ArgumentError` before the matcher reads the document.
 
+### Private queries and maintenance
+
+Set `expand_neighbors: true` on `retrieve` or `query` to include adjacent
+chunks from the same private document. Knowledge uses
+`Legion::Data::Model::Apollo::Entry` for these reads and for duplicate checks.
+The channel and chunk coordinates identify documents even when Apollo stores
+their content type as an observation.
+
+`quality_report` counts query events from `Legion::Data::Model::Apollo::AccessLog`
+for the principal’s active chunks. `cleanup_orphans` previews changes by
+default. It only archives entries in the selected directory and requires
+a readable manifest when `dry_run: false`.
+
 ## Dependencies
 
-- `legion-cache`, `legion-crypt`, `legion-data`, `legion-json`, `legion-logging`, `legion-settings`, `legion-transport`
-- `lex-apollo` (optional): chunk storage and vector retrieval
-- `legion-llm` (optional): answer synthesis
+- `legion-data` 1.11.8 or later and `legion-settings` 1.4.5 or later
+- `legion-cache`, `legion-crypt`, `legion-json`, `legion-logging`, `legion-transport`, `docx` and `sequel`
+- `lex-apollo` (optional) provides chunk storage and vector retrieval
+- `legion-llm` (optional) provides embeddings, relevance filtering and answer synthesis
 
-Both optional dependencies are guarded with `defined?()` — the gem degrades gracefully when they are absent.
+A scan can inspect files without either plugin. Writing chunks requires both.
 
 ## License
 

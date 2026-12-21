@@ -14,7 +14,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'corpus recovery'
   let(:file) { File.join(path, 'notes.txt') }
 
   before do
-    stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', state)
+    Legion::Settings[:extensions][:knowledge][:manifest_directory] = state
     File.write(file, 'Notes for the next review')
   end
 
@@ -25,14 +25,6 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'corpus recovery'
 
   describe 'scheduled scans' do
     let(:actor) { Legion::Extensions::Knowledge::Actor::CorpusWatcher.allocate }
-
-    around do |example|
-      prior = Legion::Settings[:extensions][:knowledge]
-      Legion::Settings[:extensions][:knowledge] = Legion::Extensions::Knowledge.default_settings
-      example.run
-    ensure
-      Legion::Settings[:extensions][:knowledge] = prior
-    end
 
     before do
       Legion::Settings[:extensions][:knowledge][:monitors] = [path]
@@ -82,6 +74,12 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'corpus recovery'
       expect(store.load(corpus_path: path)).to be_empty
     end
 
+    it 'reports a cancelled dry run when a monitor is removed before parsing' do
+      allow(described_class).to receive(:sleep) { Legion::Settings[:extensions][:knowledge][:monitors] = [] }
+      expect(Legion::Extensions::Knowledge::Helpers::Parser).not_to receive(:parse)
+      expect(described_class.ingest_corpus(**actor.args, dry_run: true)).to include(success: false, error: :stopping)
+    end
+
     it 'never paces manual work and can disable pacing on the watcher' do
       expect(described_class).not_to receive(:sleep)
       Legion::Settings[:extensions][:knowledge][:actors][:watcher_operations_per_second] = 0
@@ -107,7 +105,9 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'corpus recovery'
 
   it 'never treats a failed owner-scoped lookup as permission to embed' do
     File.write(File.join(path, 'another.txt'), 'Should not trigger more queries')
-    expect(Legion::Extensions::Knowledge::Helpers::ApolloModels).to receive(:entry).once.and_raise(Sequel::DatabaseError, 'query failed')
+    allow(Legion::Data).to receive(:connected?).and_return(true)
+    stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
+    expect(Legion::Data::Model::Apollo::Entry).to receive(:where).once.and_raise(Sequel::DatabaseError, 'query failed')
     expect(described_class).not_to receive(:llm_embed_batch)
     expect(writer).not_to receive(:handle_ingest)
     expect(described_class.ingest_corpus(monitors: [path, path])).to include(success: false, monitors_failed: 1, error: :storage_unavailable)

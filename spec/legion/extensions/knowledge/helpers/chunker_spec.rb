@@ -73,6 +73,19 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Chunker do
       expect(chunks.map { |chunk| chunk[:chunk_index] }).to eq((0...chunks.size).to_a)
     end
 
+    it 'honors configured paragraph overlap and lets an explicit zero disable it' do
+      body = section.merge(content: "abcdefghij\n\nklmnop")
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { max_tokens: 3, overlap_tokens: 1 } } }) do
+        expect(chunker.chunk(sections: [body]).map { |row| row[:content] }).to eq(%W[abcdefghij ghij\n\nklmnop])
+        expect(chunker.chunk(sections: [body], overlap_tokens: 0).map { |row| row[:content] }).to eq(%w[abcdefghij klmnop])
+      end
+    end
+
+    it 'rejects a nonpositive budget or negative overlap explicitly' do
+      expect { chunker.chunk(sections: [section], max_tokens: 0) }.to raise_error(ArgumentError, /max_tokens/)
+      expect { chunker.chunk(sections: [section], overlap_tokens: -1) }.to raise_error(ArgumentError, /overlap_tokens/)
+    end
+
     it 'assigns sequential chunk_index values starting at 0' do
       long_content = Array.new(20) { |i| "Paragraph number #{i} with some filler text to exceed the token limit." }.join("\n\n")
       big_section  = section.merge(content: long_content)

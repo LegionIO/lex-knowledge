@@ -1,24 +1,28 @@
 # frozen_string_literal: true
 
-require_relative '../helpers/apollo_models'
-
 require 'digest'
+require 'legion/data'
+require 'legion/extensions/knowledge/helpers/corpus_identity'
+require 'sequel/extensions/pg_json_ops'
+require 'timeout'
 
 module Legion
   module Extensions
     module Knowledge
       module Runners
-        module Query # rubocop:disable Legion/Extension/RunnerIncludeHelpers
+        module Query
+          include Legion::Extensions::Helpers::Lex
+          extend Legion::Extensions::Helpers::LLM
           extend Legion::Logging::Helper
           extend Legion::JSON::Helper
           extend Legion::Settings::Helper
 
           module_function
 
-          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil)
+          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-            resolved_k      = top_k || settings[:query][:top_k]
-            resolved_radius = resolve_neighbor_radius(neighbor_radius)
+            resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
+            resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
 
             chunks = retrieve_chunks(
               question,
@@ -27,7 +31,8 @@ module Legion
               neighbor_radius:  resolved_radius
             )
 
-            answer = (synthesize_answer(question, chunks) if synthesize && llm_available?)
+            # The LLM plugin is optional for retrieval-only installations.
+            answer = synthesize_answer(question, chunks) if synthesize && defined?(Legion::LLM)
 
             latency_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round
 
@@ -37,7 +42,7 @@ module Legion
                 question:        question,
                 chunk_ids:       chunks.filter_map { |c| c[:id] },
                 retrieval_score: score.to_f,
-                synthesized:     synthesize && llm_available?
+                synthesized:     !answer.nil?
               )
             end
 
@@ -47,14 +52,14 @@ module Legion
               sources:  chunks.map { |c| format_source(c) },
               metadata: build_metadata(chunks, score, latency_ms)
             }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.query')
             { success: false, error: e.message }
           end
 
-          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil)
-            resolved_k      = top_k || settings[:query][:top_k]
-            resolved_radius = resolve_neighbor_radius(neighbor_radius)
+          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, **)
+            resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
+            resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
             chunks          = retrieve_chunks(
               question,
               resolved_k,
@@ -67,12 +72,12 @@ module Legion
               sources:  chunks.map { |c| format_source(c) },
               metadata: build_metadata(chunks, average_score(chunks))
             }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve')
             { success: false, error: e.message }
           end
 
-          def record_feedback(question:, chunk_ids:, retrieval_score:, synthesized: true, rating: nil)
+          def record_feedback(question:, chunk_ids:, retrieval_score:, synthesized: true, rating: nil, **)
             question_hash = ::Digest::SHA256.hexdigest(question.to_s)[0, 16]
             emit_feedback_event(
               question_hash:   question_hash,
@@ -82,15 +87,16 @@ module Legion
               rating:          rating
             )
             { success: true, question_hash: question_hash, rating: rating }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.record_feedback')
             { success: false, error: e.message }
           end
 
-          def retrieve_chunks(question, top_k, expand_neighbors: false, neighbor_radius: 1)
-            return [] unless defined?(Legion::Extensions::Apollo)
+          def retrieve_chunks(question, top_k, expand_neighbors:, neighbor_radius:)
+            # Corpus inspection does not require the optional Apollo plugin.
+            return [] unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
 
-            owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
             return [] if owner.empty?
 
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
@@ -100,55 +106,48 @@ module Legion
               tags:                    ['document_chunk']
             )
             chunks = result.is_a?(Hash) && result[:success] ? Array(result[:entries]) : []
-            expand_neighbors ? expand_neighbor_chunks(chunks, neighbor_radius) : chunks
-          rescue StandardError => e
+            return chunks unless expand_neighbors && !chunks.empty? && neighbor_radius.to_i.positive? && Legion::Data.connected?
+
+            merge_neighbor_chunks(chunks.flat_map do |chunk|
+              neighbor_window_for(chunk: chunk, radius: neighbor_radius.to_i, principal_id: owner[:identity_principal_id])
+            end)
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve_chunks')
             []
           end
           private_class_method :retrieve_chunks
 
-          def expand_neighbor_chunks(chunks, neighbor_radius)
-            return chunks if chunks.empty?
-
-            radius = neighbor_radius.to_i
-            return chunks unless radius.positive? && Helpers::ApolloModels.entry_available?
-
-            merge_neighbor_chunks(chunks.flat_map { |chunk| neighbor_window_for(chunk, radius) })
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.expand_neighbor_chunks')
-            chunks
-          end
-          private_class_method :expand_neighbor_chunks
-
-          def neighbor_window_for(chunk, radius)
+          def neighbor_window_for(chunk:, radius:, principal_id:)
             context = chunk_context(chunk)
+            if (context[:source_file].nil? || context[:chunk_index].nil?) && chunk[:id]
+              stored = Legion::Data::Model::Apollo::Entry.where(id: chunk[:id], access_scope: 'private', identity_principal_id: principal_id,
+                                                                source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
+                                                         .exclude(status: 'archived').get(:source_context)
+              context.merge!(normalize_context(stored))
+            end
             return [chunk] unless context[:source_file] && !context[:chunk_index].nil?
 
-            source_file = context[:source_file]
-            chunk_index = context[:chunk_index].to_i
-            lower       = chunk_index - radius
-            upper       = chunk_index + radius
-
-            rows = neighbor_dataset(source_file, lower, upper).all.map { |entry| chunk_from_entry(entry) }
-            rows << chunk unless rows.any? { |row| chunk_dedupe_key(row) == chunk_dedupe_key(chunk) }
+            # Apollo stores document chunks as observations. Identify them by
+            # the writing channel and chunk coordinates, including on SQLite.
+            source = Sequel.pg_jsonb_op(:source_context)
+            index = Sequel.cast(source.get_text('chunk_index'), Integer)
+            center = context[:chunk_index].to_i
+            window = { source.get_text('source_file') => context[:source_file], index => (center - radius)..(center + radius) }
+            window[source.get_text('heading')] = context[:heading] if context[:heading]
+            rows = Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id,
+                                                            source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
+                                                     .exclude(status: 'archived').where(window).order(index).map { |entry| chunk_from_entry(entry) }
+            hit = chunk.merge(metadata: context)
+            rows.reject! { |row| chunk_dedupe_key(row) == chunk_dedupe_key(hit) }
+            rows << hit
             rows.sort_by { |row| chunk_context(row)[:chunk_index].to_i }
-          rescue StandardError => e
+          rescue Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.neighbor_window')
             [chunk]
           end
           private_class_method :neighbor_window_for
 
-          def neighbor_dataset(source_file, lower, upper)
-            Helpers::ApolloModels.entry
-                                 .where(content_type: 'document_chunk')
-                                 .where(Sequel.lit("source_context->>'source_file' = ?", source_file))
-                                 .where(Sequel.lit("(source_context->>'chunk_index')::integer BETWEEN ? AND ?", lower, upper))
-                                 .order(Sequel.lit("(source_context->>'chunk_index')::integer ASC"))
-          end
-          private_class_method :neighbor_dataset
-
-          def chunk_from_entry(entry)
-            values = entry.respond_to?(:values) ? entry.values : entry
+          def chunk_from_entry(values)
             context = normalize_context(values[:source_context] || values[:metadata] || values[:context])
 
             {
@@ -175,8 +174,6 @@ module Legion
           private_class_method :merge_neighbor_chunks
 
           def synthesize_answer(question, chunks)
-            return nil unless llm_available?
-
             context_text = chunks.map { |c| c[:content] }.join("\n\n---\n\n")
             prompt = if context_text.empty?
                        question
@@ -185,12 +182,9 @@ module Legion
                          "Context:\n#{context_text}\n\nQuestion: #{question}\n\nAnswer:"
                      end
 
-            result = Legion::LLM.chat( # rubocop:disable Legion/HelperMigration/DirectLlm
-              message: prompt,
-              caller:  { extension: 'lex-knowledge' }
-            )
+            result = llm_chat(prompt, caller: { extension: 'lex-knowledge' })
             result.is_a?(Hash) ? result[:content] : result.content
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.synthesize_answer')
             nil
           end
@@ -209,39 +203,17 @@ module Legion
 
           def chunk_context(chunk)
             context = normalize_context(chunk[:metadata] || chunk[:source_context] || chunk[:context])
-            if (context[:source_file].nil? || context[:chunk_index].nil?) && chunk[:id] && Helpers::ApolloModels.entry_available?
-              row = Helpers::ApolloModels.entry.where(id: chunk[:id]).first
-              context = context.merge(normalize_context(row_context(row))) if row
-            end
-
             context[:source_file] ||= chunk[:source_file]
             context[:chunk_index] ||= chunk[:chunk_index]
             context[:heading] ||= chunk[:heading]
             context
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.chunk_context')
-            {}
           end
           private_class_method :chunk_context
 
-          def row_context(row)
-            values = row.respond_to?(:values) ? row.values : row
-            values[:source_context] || values[:metadata] || values[:context]
-          end
-          private_class_method :row_context
-
           def normalize_context(context)
-            normalized = case context
-                         when String
-                           context.strip.empty? ? {} : json_parse(context)
-                         when Hash
-                           context
-                         else
-                           {}
-                         end
-
-            normalized.transform_keys { |key| key.respond_to?(:to_sym) ? key.to_sym : key }
-          rescue StandardError => e
+            context = json_load(context) if context.is_a?(String) && !context.strip.empty?
+            (Hash.try_convert(context) || {}).transform_keys(&:to_sym)
+          rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.normalize_context')
             {}
           end
@@ -308,21 +280,11 @@ module Legion
                                   synthesized:     synthesized,
                                   rating:          rating
                                 })
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.emit_feedback_event')
             nil
           end
           private_class_method :emit_feedback_event
-
-          def llm_available?
-            defined?(Legion::LLM)
-          end
-          private_class_method :llm_available?
-
-          def resolve_neighbor_radius(neighbor_radius)
-            (neighbor_radius || settings[:query][:neighbor_radius]).to_i
-          end
-          private_class_method :resolve_neighbor_radius
         end
       end
     end

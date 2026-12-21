@@ -14,7 +14,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
 
     before do
       File.write(file, 'One private statement.')
-      stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', state)
+      Legion::Settings[:extensions][:knowledge][:manifest_directory] = state
       stub_const('Legion::Extensions::Apollo::Runners::Knowledge', apollo)
       allow(apollo).to receive(:handle_ingest).and_return(success: true)
     end
@@ -73,9 +73,10 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
 
     it 'checks only live private duplicates for the principal that began this scan' do
       dataset = double('private entries')
-      stub_const('Legion::Data::Model::Apollo::Entry', Module.new)
-      expect(Legion::Data::Model::Apollo::Entry).to receive(:where).with(access_scope: 'private', identity_principal_id: 41).and_return(dataset)
-      expect(dataset).to receive(:where).with(content_hash: ['one']).and_return(dataset)
+      allow(Legion::Data).to receive(:connected?).and_return(true)
+      stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
+      expect(Legion::Data::Model::Apollo::Entry).to receive(:where)
+        .with(access_scope: 'private', identity_principal_id: 41, content_hash: ['one']).and_return(dataset)
       expect(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
       expect(dataset).to receive(:select_map).with(:content_hash).and_return([])
       row = { content_hash: 'one' }
@@ -136,8 +137,11 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     before do
       allow(Legion::Extensions::Knowledge::Helpers::Parser).to receive(:parse).and_return([{ content: 'parsed' }])
       allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return(chunks)
-      allow(Legion::Extensions::Knowledge::Helpers::ApolloModels).to receive(:entry).with(principal_id: 41).and_return(dataset)
-      allow(dataset).to receive(:where) do |content_hash:|
+      allow(Legion::Data).to receive(:connected?).and_return(true)
+      stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
+      allow(Legion::Data::Model::Apollo::Entry).to receive(:where) do |access_scope:, identity_principal_id:, content_hash:|
+        expect(access_scope).to eq('private')
+        expect(identity_principal_id).to eq(41)
         queries << content_hash
         dataset
       end
@@ -220,8 +224,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     before do
-      allow(described_class).to receive(:settings).and_return(
-        ingest: { filter_prompt: 'Keep useful architecture notes only.', filter_threshold: 0.7, batch_size: 2 }
+      Legion::Settings[:extensions][:knowledge][:ingest].merge!(
+        filter_prompt: 'Keep useful architecture notes only.', filter_threshold: 0.7, batch_size: 2
       )
     end
 
@@ -263,7 +267,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return([chunk_a, chunk_b])
       allow(described_class).to receive(:filter_chunks).and_return([chunk_a])
       allow(described_class).to receive(:batch_embed_chunks).with(chunks: [chunk_a]).and_return(0 => document_embedding(index: 0, dimensions: 2))
-      allow(described_class).to receive(:upsert_chunk_with_embedding).and_return(:created)
+      allow(described_class).to receive(:write_chunk).and_return(:created)
 
       result = described_class.send(:process_file, file_path: '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: true)
 
@@ -299,7 +303,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
   end
 
-  describe '.upsert_chunk_with_embedding — persistence outcome propagation' do
+  describe '.write_chunk — persistence outcome propagation' do
     let(:chunk) do
       {
         content:      'Chunk contents for persistence test.',
@@ -328,18 +332,18 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     context 'when apollo is defined' do
       it 'counts a duplicate reported by Apollo as skipped' do
         allow(described_class).to receive(:ingest_to_apollo).and_return(success: true, deduped: true)
-        expect(described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)).to eq(:skipped)
+        expect(described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)).to eq(:skipped)
       end
 
       it 'returns :created when handle_ingest returns a success hash' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ success: true, entry_id: 42 })
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        outcome = described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)
         expect(outcome).to eq(:created)
       end
 
       it 'returns :updated when force: true and handle_ingest succeeds' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ success: true, entry_id: 42 })
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: true)
+        outcome = described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: true)
         expect(outcome).to eq(:updated)
       end
 
@@ -347,21 +351,21 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         allow(described_class).to receive(:ingest_to_apollo)
           .and_return({ success: false, error: 'PG::StringDataRightTruncation' })
         expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        outcome = described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)
         expect(outcome).to eq(:failed)
       end
 
       it 'returns :failed when handle_ingest returns a non-Hash result' do
         allow(described_class).to receive(:ingest_to_apollo).and_return(nil)
         expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        outcome = described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)
         expect(outcome).to eq(:failed)
       end
 
       it 'returns :failed when handle_ingest returns a hash without success' do
         allow(described_class).to receive(:ingest_to_apollo).and_return({ entry_id: 42 })
         expect(described_class.log).to receive(:warn).with(/Apollo did not confirm persistence/)
-        outcome = described_class.send(:upsert_chunk_with_embedding, chunk: chunk, embedding: embedding, owner: owner, force: false)
+        outcome = described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)
         expect(outcome).to eq(:failed)
       end
 
@@ -482,7 +486,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     let(:store_dir) { Dir.mktmpdir }
 
     before do
-      stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', store_dir)
+      Legion::Settings[:extensions][:knowledge][:manifest_directory] = store_dir
       File.write(File.join(tmp_dir, 'a.md'), "# Alpha\nFirst content")
       File.write(File.join(tmp_dir, 'b.md'), "# Beta\nSecond content")
     end

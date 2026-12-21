@@ -14,9 +14,12 @@ module Legion
 
           module_function
 
-          def chunk(sections:, max_tokens: nil, overlap_tokens: nil)
-            resolved_max     = max_tokens     || settings[:chunker][:max_tokens]
-            resolved_overlap = overlap_tokens || settings[:chunker][:overlap_tokens]
+          def chunk(sections:, max_tokens: nil, overlap_tokens: nil, **)
+            resolved_max = max_tokens.nil? ? settings[:chunker][:max_tokens] : max_tokens
+            resolved_overlap = overlap_tokens.nil? ? settings[:chunker][:overlap_tokens] : overlap_tokens
+
+            raise ArgumentError, 'chunker.max_tokens must be a positive integer' unless resolved_max.is_a?(Integer) && resolved_max.positive?
+            raise ArgumentError, 'chunker.overlap_tokens must be a nonnegative integer' unless resolved_overlap.is_a?(Integer) && resolved_overlap >= 0
 
             max_chars     = resolved_max * CHARS_PER_TOKEN
             overlap_chars = resolved_overlap * CHARS_PER_TOKEN
@@ -43,8 +46,6 @@ module Legion
                 unless buffer.empty?
                   chunks << build_chunk(section, buffer, chunk_idx)
                   chunk_idx += 1
-                  tail   = buffer.length > overlap_chars ? buffer[-overlap_chars..] : buffer
-                  buffer = tail.empty? ? para : "#{tail}\n\n#{para}"
                 end
 
                 if para.length > max_chars
@@ -55,7 +56,10 @@ module Legion
                   chunk_idx += (para.length.to_f / max_chars).ceil
                   buffer = ''
                 else
-                  buffer = para
+                  # A short paragraph can carry the previous chunk's tail only
+                  # when both the separator and the new paragraph still fit.
+                  keep = [overlap_chars, buffer.length, max_chars - para.length - 2].min
+                  buffer = keep.positive? ? "#{buffer[-keep..]}\n\n#{para}" : para
                 end
               end
             end

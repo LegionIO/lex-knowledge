@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
-require 'legion/settings'
+require 'legion/extensions/knowledge/settings'
 require 'legion/settings/helper'
 
 module Legion
@@ -23,7 +23,11 @@ module Legion
               return [] unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
               return [] unless cues.is_a?(Array) && !cues.empty?
 
-              limits = reference_limits
+              limits = settings[:local_reference]
+              raise ArgumentError, 'local_reference must be a hash' unless limits.is_a?(Hash)
+
+              limits = limits.dup
+              validate_limits!(limits: limits)
               return [] if cues.size > limits[:max_cues]
 
               terms = terms_for(cues: cues, max_bytes: limits[:max_cue_bytes])
@@ -37,11 +41,8 @@ module Legion
 
             private
 
-            def reference_limits
-              limits = settings[:local_reference]
-              raise ArgumentError, 'local_reference must be a hash' unless limits.is_a?(Hash)
-
-              { max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128 }.each do |key, maximum|
+            def validate_limits!(limits:)
+              Legion::Extensions::Knowledge::LOCAL_REFERENCE_MAXIMUMS.each do |key, maximum|
                 value = limits[key]
                 minimum = key == :overlap_bytes ? 0 : 1
                 next if value.is_a?(Integer) && value.between?(minimum, maximum)
@@ -51,8 +52,6 @@ module Legion
               # Scrubbing an incomplete UTF-8 character can remove three bytes.
               raise ArgumentError, 'local_reference overlap must leave room for one UTF-8 character' if limits[:excerpt_bytes] - limits[:overlap_bytes] < 4
               raise ArgumentError, 'local_reference max_cue_bytes must fit in excerpt_bytes' if limits[:max_cue_bytes] > limits[:excerpt_bytes]
-
-              limits
             end
 
             def passages(text:, document_id:, terms:, limits:)

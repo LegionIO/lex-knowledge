@@ -8,10 +8,10 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Settings::Helper
 
-          def runner_class    = 'Legion::Extensions::Knowledge::Runners::Maintenance'
-          def function        = 'health'
-          def check_subtask?  = false
-          def generate_task?  = false
+          def runner_class(**)    = Legion::Extensions::Knowledge::Runners::Maintenance
+          def function(**)        = 'health'
+          def check_subtask?(**)  = false
+          def generate_task?(**)  = false
 
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
@@ -19,38 +19,27 @@ module Legion
           end
 
           def time(**)
-            raise ArgumentError, 'knowledge.actors must be a hash' unless settings[:actors].is_a?(Hash)
+            actors = settings[:actors]
+            raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
 
-            seconds = settings[:actors][:maintenance_interval]
+            seconds = actors[:maintenance_interval]
             return seconds if (seconds.is_a?(Integer) || seconds.is_a?(Float)) && seconds.positive? && seconds.to_f.finite?
 
             raise ArgumentError, 'knowledge.actors.maintenance_interval must be a finite positive number of seconds'
           end
 
-          def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            return true unless corpus_path.to_s.strip.empty?
-
-            Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
-          rescue StandardError => e
+          def enabled?(**) # rubocop:disable Legion/Extension/ActorEnabledSideEffects
+            settings[:enabled] && Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
+          rescue IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.enabled')
             false
           end
 
-          def args
-            path = corpus_path
-            return { path: ::File.expand_path(path) } if path && !path.strip.empty?
+          def args(**)
+            path = settings[:corpus_path]
+            return { path: ::File.expand_path(path) } unless path.to_s.strip.empty?
 
-            monitors = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
-            monitors.any? ? { path: monitors.first[:path] } : { path: nil }
-          end
-
-          private
-
-          def corpus_path
-            settings[:corpus_path]
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.corpus_path')
-            nil
+            { path: Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.first&.fetch(:path) }
           end
         end
       end

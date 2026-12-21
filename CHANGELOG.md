@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.22] - 2026-12-21
+
+### Fixed
+- Use the namespaced Apollo entry and access log models for duplicate checks, neighboring chunks and maintenance. Include document chunks that Apollo stores as observations, while excluding archived chunks and retirement notices.
+- Keep cleanup within the selected directory and principal. Refuse to archive from an absent or unreadable manifest, and retain checkpoints for completed files during reindexing.
+- Load Knowledge defaults before standalone reference lookups and preserve configured values across reloads. Honor disabled timers, custom scan extensions, the manifest directory and paragraph overlap.
+- Load the installed Word and PDF extraction handlers on first use. Use the host LLM helper for synthesis and propagate programming errors.
+
+### Changed
+- Require Data 1.11.8 or later for SQLite embedding storage and Settings 1.4.5 or later for explicit arrays and reloads.
+
 ## [0.6.21] - 2026-12-20
 
 ### Fixed

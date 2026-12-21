@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/data'
-require 'legion/data/extract/handlers/docx'
 require 'zip'
 
 RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
@@ -135,35 +133,21 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
       end
     end
 
-    it 'returns an unsupported format error for .docx files when Data::Extract is absent' do
-      hide_const('Legion::Data::Extract') if defined?(Legion::Data::Extract)
-      Dir.mktmpdir do |dir|
-        path = File.join(dir, 'report.docx')
-        File.write(path, 'binary blob')
-        result = parser.parse(file_path: path)
-        expect(result.first[:error]).to eq('unsupported format')
-      end
-    end
-
-    it 'returns an unsupported format error for .pdf files when Data::Extract is absent' do
-      hide_const('Legion::Data::Extract') if defined?(Legion::Data::Extract)
-      Dir.mktmpdir do |dir|
-        path = File.join(dir, 'paper.pdf')
-        File.write(path, '%PDF fake')
-        result = parser.parse(file_path: path)
-        expect(result.first[:error]).to eq('unsupported format')
+    %w[docx pdf].each do |extension|
+      it "uses the installed Data extractor for .#{extension} and reports missing readers" do
+        expect(Legion::Data::Extract).to receive(:extract).with("report.#{extension}", type: :auto)
+                                                          .and_return(success: false, error: :gem_not_installed)
+        expect(parser.parse(file_path: "report.#{extension}").first).to include(
+          error: 'extraction_failed', detail: { success: false, error: :gem_not_installed }
+        )
       end
     end
 
     context 'with Legion::Data::Extract available' do
       let(:extract_result) { { text: 'extracted document text', metadata: { type: :pdf } } }
-      let(:extractor) do
-        mod = Module.new { def self.extract(*); end }
-        allow(mod).to receive(:extract).and_return(extract_result)
-        mod
-      end
+      let(:extractor) { Legion::Data::Extract }
 
-      before { stub_const('Legion::Data::Extract', extractor) }
+      before { allow(extractor).to receive(:extract).and_return(extract_result) }
 
       it 'surfaces errors in the extractor implementation' do
         allow(extractor).to receive(:extract).and_raise(NameError, 'missing extractor constant')

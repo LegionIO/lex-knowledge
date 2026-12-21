@@ -8,10 +8,11 @@ module Legion
       module Helpers
         module Manifest
           extend Legion::Logging::Helper
+          extend Legion::Settings::Helper
 
           module_function
 
-          def scan(path:, extensions: %w[.md .txt .docx .pdf], **, &)
+          def scan(path:, extensions: settings[:scan_extensions], **, &)
             results = []
             suffixes = extensions.map { |extension| ".#{extension.to_s.strip.delete_prefix('.').downcase}" }
             walk(path, suffixes, results, &)

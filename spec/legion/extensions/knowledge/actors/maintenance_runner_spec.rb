@@ -12,7 +12,7 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::MaintenanceRunner do
 
   it 'targets the Maintenance runner class' do
     instance = described_class.allocate
-    expect(instance.runner_class).to eq('Legion::Extensions::Knowledge::Runners::Maintenance')
+    expect(instance.runner_class).to eq(Legion::Extensions::Knowledge::Runners::Maintenance)
   end
 
   it 'defaults interval to 21600 seconds (6 hours)' do

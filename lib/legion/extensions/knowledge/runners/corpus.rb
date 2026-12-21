@@ -4,26 +4,27 @@ module Legion
   module Extensions
     module Knowledge
       module Runners
-        module Corpus # rubocop:disable Legion/Extension/RunnerIncludeHelpers
+        module Corpus
+          include Legion::Extensions::Helpers::Lex
           extend Legion::Logging::Helper
 
           module_function
 
-          def manifest_path(path:)
-            Helpers::ManifestStore.store_path(corpus_path: path)
+          def manifest_path(path:, **)
+            Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: path)
           end
 
-          def corpus_stats(path:, extensions: nil)
+          def corpus_stats(path:, extensions: nil, **)
             return { success: false, error: 'path does not exist' } unless ::File.exist?(path)
 
             opts = { path: path }
             opts[:extensions] = extensions if extensions
-            entries = Helpers::Manifest.scan(**opts)
+            entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**opts)
             chunk_count = entries.sum do |entry|
-              sections = Helpers::Parser.parse(file_path: entry[:path])
+              sections = Legion::Extensions::Knowledge::Helpers::Parser.parse(file_path: entry[:path])
               next 0 if sections.first&.key?(:error)
 
-              Helpers::Chunker.chunk(sections: sections).size
+              Legion::Extensions::Knowledge::Helpers::Chunker.chunk(sections: sections).size
             end
 
             {
@@ -33,7 +34,7 @@ module Legion
               estimated_chunks: chunk_count,
               total_bytes:      entries.sum { |e| e[:size] }
             }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, EncodingError => e
             handle_exception(e, level: :warn, operation: 'knowledge.corpus.corpus_stats', path: path)
             { success: false, error: e.message }
           end

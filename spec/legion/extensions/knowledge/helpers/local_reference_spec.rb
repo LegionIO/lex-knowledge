@@ -53,6 +53,19 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
     expect(outer.map { |row| row[:excerpt] }).to eq(['alpha', 'alpha again'])
   end
 
+  it 'keeps simultaneous passage limits isolated from each other and from the host' do
+    ref = reference_class.new(scope: scope, text: "alpha\n\nalpha two\n\nalpha three", id: document_id)
+    readers = [1, 2].map do |limit|
+      Thread.new do
+        Legion::Settings.with_overlay(extensions: { knowledge: { local_reference: { max_passages: limit } } }) do
+          described_class.matches(scope: scope, reference: ref, cues: ['alpha']).size
+        end
+      end
+    end
+    expect(readers.map(&:value)).to eq([1, 2])
+    expect(described_class.matches(scope: scope, reference: ref, cues: ['alpha']).size).to eq(3)
+  end
+
   it 'reads the effective settings supplied by the host' do
     expect(described_class.settings[:local_reference]).to eq(
       max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128

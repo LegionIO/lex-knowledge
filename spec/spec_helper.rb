@@ -23,32 +23,18 @@ module Legion
       class Subscription; end
     end
   end
-
-  module Logging
-    def self.debug(msg = nil); end
-    def self.info(msg = nil); end
-    def self.warn(msg = nil); end
-    def self.error(msg = nil); end
-    def self.fatal(msg = nil); end
-  end
-
-  module Transport
-    class Exchange; end
-    class Queue; end
-    class Message; end
-  end
 end
 
 require 'legion/extensions/knowledge'
-
-Legion::Settings[:extensions][:knowledge] = Legion::Extensions::Knowledge.default_settings
 
 RSpec.shared_context 'an identified Knowledge process' do
   let(:process_identity) { { db_principal_id: 41, db_identity_id: 73, canonical_name: 'reader' } }
 
   before do
     stub_const('Legion::Identity::Process', Module.new)
-    allow(Legion::Identity::Process).to receive(:identity_hash).and_return(process_identity)
+    allow(Legion::Identity::Process).to receive(:db_principal_id) { process_identity[:db_principal_id] }
+    allow(Legion::Identity::Process).to receive(:db_identity_id) { process_identity[:db_identity_id] }
+    allow(Legion::Identity::Process).to receive(:canonical_name) { process_identity[:canonical_name] }
   end
 end
 
@@ -79,6 +65,16 @@ RSpec.shared_context 'a corpus writer' do
 end
 
 RSpec.configure do |config|
+  config.around do |example|
+    previous = Legion::Settings[:extensions][:knowledge]
+    Dir.mktmpdir do |directory|
+      Legion::Settings[:extensions][:knowledge] = Legion::Extensions::Knowledge.default_settings.merge(manifest_directory: directory)
+      example.run
+    end
+  ensure
+    Legion::Settings[:extensions][:knowledge] = previous
+  end
+
   config.example_status_persistence_file_path = '.rspec_status'
   config.disable_monkey_patching!
   config.expect_with(:rspec) { |c| c.syntax = :expect }

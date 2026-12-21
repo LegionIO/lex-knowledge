@@ -9,7 +9,7 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
   end
 
   it 'has runner_class pointing to Runners::Ingest' do
-    expect(instance.runner_class).to eq('Legion::Extensions::Knowledge::Runners::Ingest')
+    expect(instance.runner_class).to eq(Legion::Extensions::Knowledge::Runners::Ingest)
   end
 
   it 'has the scheduled ingest_corpus function' do
@@ -39,7 +39,7 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
 
     it 'returns false when resolve_monitors raises' do
       allow(Legion::Extensions::Knowledge::Runners::Monitor)
-        .to receive(:resolve_monitors).and_raise(StandardError)
+        .to receive(:resolve_monitors).and_raise(IOError, 'monitor unavailable')
       expect(instance.enabled?).to be false
     end
   end
@@ -58,18 +58,15 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
     end
   end
 
-  describe '#resolve_monitors (private delegation)' do
-    it 'delegates to Runners::Monitor.resolve_monitors' do
-      allow(Legion::Extensions::Knowledge::Runners::Monitor)
-        .to receive(:resolve_monitors).and_return([monitor])
-      expect(instance.send(:resolve_monitors)).to eq([monitor])
-    end
+  it 'uses the monitor list selected by the runner' do
+    allow(Legion::Extensions::Knowledge::Runners::Monitor).to receive(:resolve_monitors).and_return([monitor])
+    expect(instance.args[:monitors]).to eq([monitor])
+  end
 
-    it 'returns empty array when Runners::Monitor raises' do
-      allow(Legion::Extensions::Knowledge::Runners::Monitor)
-        .to receive(:resolve_monitors).and_raise(StandardError)
-      expect(instance.send(:resolve_monitors)).to eq([])
-    end
+  it 'surfaces unexpected errors from the scheduled monitor' do
+    allow(Legion::Extensions::Knowledge::Runners::Monitor).to receive(:resolve_monitors).and_raise(NoMethodError, 'broken monitor')
+    expect { instance.args }.to raise_error(NoMethodError, /broken monitor/)
+    expect { instance.enabled? }.to raise_error(NoMethodError, /broken monitor/)
   end
 
   it 'does not dispatch an empty schedule even if the timer has started' do

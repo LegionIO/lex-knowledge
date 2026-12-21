@@ -1,0 +1,52 @@
+# frozen_string_literal: true
+
+require 'legion/settings'
+
+module Legion
+  module Extensions
+    module Knowledge
+      # Untrusted requests cannot raise these ceilings. Each deployment can
+      # lower the active limits without changing the maximum allowed values.
+      LOCAL_REFERENCE_MAXIMUMS = { max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128 }.freeze
+
+      def self.default_settings(**)
+        {
+          enabled:            true,
+          corpus_path:        nil,
+          monitors:           [],
+          manifest_directory: '~/.legionio/knowledge',
+          scan_extensions:    %w[.md .txt .docx .pdf],
+          monitor_extensions: %w[.md .txt],
+          local_reference:    LOCAL_REFERENCE_MAXIMUMS.dup,
+          chunker:            {
+            max_tokens:     512,
+            overlap_tokens: 128
+          },
+          query:              {
+            top_k:           5,
+            neighbor_radius: 1
+          },
+          ingest:             {
+            batch_size:           32,
+            embedding_dimensions: 1024,
+            filter_prompt:        nil,
+            filter_threshold:     0.5
+          },
+          maintenance:        {
+            stale_threshold:      0.3,
+            cold_chunk_days:      7,
+            quality_report_limit: 10
+          },
+          actors:             {
+            watcher_interval:              300,
+            watcher_operations_per_second: 0,
+            maintenance_interval:          21_600
+          }
+        }
+      end
+    end
+  end
+end
+
+# GAIA loads the local reference matcher independently of extension discovery.
+Legion::Settings.get.load_module_settings(extensions: { knowledge: Legion::Extensions::Knowledge.default_settings })
