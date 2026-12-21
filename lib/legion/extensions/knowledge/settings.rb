@@ -19,8 +19,9 @@ module Legion
           monitor_extensions: %w[.md .txt],
           local_reference:    LOCAL_REFERENCE_MAXIMUMS.dup,
           chunker:            {
-            max_tokens:     512,
-            overlap_tokens: 128
+            max_tokens:      512,
+            overlap_tokens:  128,
+            chars_per_token: 4
           },
           query:              {
             top_k:           5,

@@ -86,6 +86,33 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Chunker do
       expect { chunker.chunk(sections: [section], overlap_tokens: -1) }.to raise_error(ArgumentError, /overlap_tokens/)
     end
 
+    it 'uses the configured character estimate for Unicode splits and reported token counts on each call' do
+      body = section.merge(content: 'a文🙂ék9界')
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: 2 } } }) do
+        chunks = chunker.chunk(sections: [body], max_tokens: 3, overlap_tokens: 0)
+        expect(chunks.map { |row| row.values_at(:content, :token_count) }).to eq([['a文🙂ék9', 3], ['界', 1]])
+      end
+      expect(chunker.chunk(sections: [body], max_tokens: 3)).to contain_exactly(include(content: body[:content], token_count: 2))
+    end
+
+    it 'uses the same estimate for overlap and honors zero in a nested override' do
+      body = section.merge(content: "abcdef\n\ng12")
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: 2, max_tokens: 4, overlap_tokens: 1 } } }) do
+        expect(chunker.chunk(sections: [body]).last).to include(content: "ef\n\ng12", token_count: 4)
+        Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { overlap_tokens: 0 } } }) do
+          expect(chunker.chunk(sections: [body]).last).to include(content: 'g12', token_count: 2)
+        end
+      end
+    end
+
+    it 'rejects invalid estimates before splitting a section' do
+      [nil, false, 0, -1, 1.5, '2'].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: invalid } } }) do
+          expect { chunker.chunk(sections: [section]) }.to raise_error(ArgumentError, /chunker\.chars_per_token/)
+        end
+      end
+    end
+
     it 'assigns sequential chunk_index values starting at 0' do
       long_content = Array.new(20) { |i| "Paragraph number #{i} with some filler text to exceed the token limit." }.join("\n\n")
       big_section  = section.merge(content: long_content)

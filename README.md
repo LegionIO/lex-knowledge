@@ -118,6 +118,7 @@ extensions:
     chunker:
       max_tokens: 512
       overlap_tokens: 128
+      chars_per_token: 4
     query:
       top_k: 5
       neighbor_radius: 1
@@ -175,6 +176,12 @@ pacing off. Manually submitted jobs keep their normal speed.
 Removing a monitor stops its scheduled scan at the next operation boundary.
 Completed files keep their checkpoints. Set `extensions.knowledge.enabled` to
 `false` before startup to disable the entire extension.
+
+Set `chunker.chars_per_token` to a positive integer to tune the token estimate
+for your corpus. Knowledge counts Unicode characters and uses the same ratio
+for chunk size, paragraph overlap and the reported token count. For example,
+at two characters per token, a 512-token chunk holds up to 1,024 characters.
+Set `chunker.overlap_tokens` to zero to keep paragraphs separate at a split.
 
 For each file, Knowledge checks distinct hashes in batches of up to
 `ingest.batch_size`. Each lookup selects only live hashes for this principal.

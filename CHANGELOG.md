@@ -3,6 +3,7 @@
 ## [0.6.22] - 2026-12-21
 
 ### Fixed
+- Use `extensions.knowledge.chunker.chars_per_token` for split boundaries, paragraph overlap and token counts. The default remains four characters per token.
 - Use the namespaced Apollo entry and access log models for duplicate checks, neighboring chunks and maintenance. Include document chunks that Apollo stores as observations, while excluding archived chunks and retirement notices.
 - Keep cleanup within the selected directory and principal. Refuse to archive from an absent or unreadable manifest, and retain checkpoints for completed files during reindexing.
 - Load Knowledge defaults before standalone reference lookups and preserve configured values across reloads. Honor disabled timers, custom scan extensions, the manifest directory and paragraph overlap.
