@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.21] - 2026-12-20
+
+### Fixed
+- Let scheduled scans stop between operations when a monitor is removed. Add optional pacing across directories for file reads, embedding requests, duplicate checks and writes.
+
 ## [0.6.20] - 2026-12-19
 
 ### Fixed

@@ -29,6 +29,7 @@ module Legion
               # Word writes a non-document owner file beside an open document.
               return if basename.start_with?('~$') && ::File.extname(basename).casecmp?('.docx')
 
+              yield :hash if block_given?
               results << build_entry(entry)
             end
           rescue Errno::EPERM, Errno::EACCES, Errno::ELOOP, Errno::ENOENT => e

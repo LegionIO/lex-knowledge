@@ -28,14 +28,14 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            resolve_monitors.any?
+            settings[:enabled] != false && resolve_monitors.any?
           rescue StandardError => e
             handle_exception(e, level: :warn, operation: 'knowledge.corpus_watcher.enabled')
             false
           end
 
           def args
-            { monitors: resolve_monitors }
+            { monitors: resolve_monitors, scheduled: true }
           end
 
           private

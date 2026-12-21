@@ -23,6 +23,80 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'corpus recovery'
     FileUtils.remove_entry(state)
   end
 
+  describe 'scheduled scans' do
+    let(:actor) { Legion::Extensions::Knowledge::Actor::CorpusWatcher.allocate }
+
+    around do |example|
+      prior = Legion::Settings[:extensions][:knowledge]
+      Legion::Settings[:extensions][:knowledge] = Legion::Extensions::Knowledge.default_settings
+      example.run
+    ensure
+      Legion::Settings[:extensions][:knowledge] = prior
+    end
+
+    before do
+      Legion::Settings[:extensions][:knowledge][:monitors] = [path]
+      Legion::Settings[:extensions][:knowledge][:actors][:watcher_operations_per_second] = 2
+    end
+
+    it 'paces document reads and individual Apollo writes without slowing manual jobs' do
+      clock = 10.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { clock }
+      allow(described_class).to receive(:sleep) { |delay| clock += delay }
+      events = []
+      allow(Digest::SHA256).to receive(:file).and_wrap_original do |call, *args|
+        events << clock
+        call.call(*args)
+      end
+      allow(writer).to receive(:handle_ingest) do |**|
+        events << clock
+        { success: true }
+      end
+      File.write(File.join(path, 'more.txt'), 'More notes')
+      File.write(file, ('x' * 2048) + ('y' * 2048))
+      expect(described_class.ingest_corpus(**actor.args)).to include(success: true, chunks_created: 3)
+      expect(events.size).to eq(5)
+      expect(events.each_cons(2).map { |a, b| b - a }).to all(be >= 0.5)
+      before_manual = clock
+      expect(described_class.ingest_file(file_path: file)).to include(success: true)
+      expect(clock).to eq(before_manual)
+    end
+
+    it 'stops a running watcher on removal, before a pending embedding can be written' do
+      allow(described_class).to receive(:sleep)
+      allow(described_class).to receive(:llm_embed_batch) do
+        Legion::Extensions::Knowledge::Runners::Monitor.remove_monitor(identifier: path)
+        [document_embedding(index: 0, dimensions: 1024)]
+      end
+      expect(described_class.ingest_corpus(**actor.args)).to include(success: false, error: :stopping)
+      expect(writes).to be_empty
+      expect(store.load(corpus_path: path)).to be_empty
+      expect(actor.enabled?).to be(false)
+    end
+
+    it 'stops during a throttle wait before opening a file' do
+      allow(described_class).to receive(:sleep) { Legion::Settings[:extensions][:knowledge][:enabled] = false }
+      expect(Legion::Extensions::Knowledge::Helpers::Parser).not_to receive(:parse)
+      expect(described_class.ingest_corpus(**actor.args)).to include(success: false, error: :stopping)
+      expect(store.load(corpus_path: path)).to be_empty
+    end
+
+    it 'never paces manual work and can disable pacing on the watcher' do
+      expect(described_class).not_to receive(:sleep)
+      Legion::Settings[:extensions][:knowledge][:actors][:watcher_operations_per_second] = 0
+      expect(described_class.ingest_corpus(**actor.args)).to include(success: true, chunks_created: 1)
+    end
+
+    it 'rejects invalid rates before touching the corpus' do
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
+      [-1, 0.1, '1'].each do |invalid|
+        Legion::Settings[:extensions][:knowledge][:actors][:watcher_operations_per_second] = invalid
+        expect { described_class.ingest_corpus(**actor.args) }.to raise_error(ArgumentError, /watcher_operations_per_second/)
+      end
+    end
+  end
+
   it 'requests the column width and passes the corresponding document provenance with every vector' do
     result = described_class.ingest_corpus(path: path)
     expect(result).to include(success: true, chunks_created: 1)

@@ -43,19 +43,26 @@ module Legion
             required:   %w[relevant confidence]
           }.freeze
 
-          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, **)
+          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, **)
             monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
             owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
             return { success: false, error: 'identity_required' } if !dry_run && owner.empty? && (path || monitors.any?)
 
             return ingest_corpus_path(path: path, owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
 
-            ingest_monitors(monitors: monitors, owner: owner, dry_run: dry_run, force: force, filter: filter)
+            if scheduled
+              rate = settings[:actors][:watcher_operations_per_second]
+              raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
+
+              watch = { rate: rate }
+            end
+            ingest_monitors(monitors: monitors, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
           end
 
-          def ingest_corpus_path(path:, owner:, dry_run: false, force: false, filter: true, **scan_options)
-            current = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, **scan_options) do
-              return { success: false, error: :stopping } if stopping?
+          def ingest_corpus_path(path:, owner:, dry_run: false, force: false, filter: true, watch: nil, **scan_options)
+            current = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, **scan_options) do |operation|
+              proceed = operation == :hash ? wait_for_io(watch: watch) : !stopping?(watch: watch)
+              return { success: false, error: :stopping } unless proceed
             end
             manifest = { corpus_path: path, principal_id: owner[:identity_principal_id] }
             previous = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(**manifest)
@@ -70,16 +77,16 @@ module Legion
             stop_reasons = %i[stopping storage_unavailable]
             current.each do |entry|
               next unless pending.include?(entry[:path])
-              break if stopping?
+              break unless wait_for_io(watch: watch)
 
-              file = process_file(file_path: entry[:path], owner: owner, dry_run: dry_run, force: force, filter: filter)
+              file = process_file(file_path: entry[:path], owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
               record_file!(result: result, completed: completed, entry: entry, file: file)
               break if stop_reasons.include?(file[:error])
             end
 
             return result if dry_run
 
-            finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous, manifest: manifest, owner: owner)
+            finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous, manifest: manifest, owner: owner, watch: watch)
           rescue Sequel::Error, IOError, SystemCallError, Timeout::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.ingest.ingest_corpus_path')
             { success: false, error: e.message }
@@ -102,11 +109,11 @@ module Legion
           end
           private_class_method :record_file!
 
-          def finalize_scan(result:, completed:, removed:, previous:, manifest:, owner:, **)
+          def finalize_scan(result:, completed:, removed:, previous:, manifest:, owner:, watch: nil, **)
             removed.each do |file_path|
-              break if stopping? || result[:error] == :storage_unavailable
+              break if result[:error] == :storage_unavailable || !wait_for_io(watch: watch)
 
-              if retire_file(file_path: file_path, owner: owner)
+              if retire_file(file_path: file_path, owner: owner, watch: watch)
                 completed.delete(file_path)
               else
                 result[:success] = false
@@ -114,7 +121,7 @@ module Legion
                 result[:files_failed] += 1
               end
             end
-            if stopping?
+            if stopping?(watch: watch)
               result[:success] = false
               result[:error] = :stopping
             end
@@ -126,25 +133,47 @@ module Legion
           private_class_method :finalize_scan
 
           # The extension can also run standalone without the LegionIO host.
-          def stopping?(**)
-            Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
+          def stopping?(watch: nil, **)
+            return true if Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
+            return false unless watch
+
+            settings[:enabled] == false || !Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.include?(watch[:monitor])
           end
           private_class_method :stopping?
 
-          def ingest_monitors(monitors:, owner:, dry_run: false, force: false, filter: true, **)
+          # One schedule across all directories. Idle time counts toward the next
+          # operation and the watcher never builds up credit for a burst.
+          def wait_for_io(watch:, **)
+            return false if stopping?(watch: watch)
+            return true unless watch && watch[:rate].positive?
+
+            if watch[:next_at]
+              remaining = watch[:next_at] - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              if remaining.positive?
+                sleep(remaining)
+                return false if stopping?(watch: watch)
+              end
+            end
+            watch[:next_at] = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + (1.0 / watch[:rate])
+            true
+          end
+          private_class_method :wait_for_io
+
+          def ingest_monitors(monitors:, owner:, dry_run: false, force: false, filter: true, watch: nil, **)
             total = { success: true, monitors_processed: 0, monitors_failed: 0, files_scanned: 0, files_added: 0, files_changed: 0,
                       files_removed: 0, files_failed: 0, chunks_created: 0, chunks_skipped: 0, chunks_updated: 0, chunks_failed: 0 }
             monitors.each do |monitor|
               return total.merge(success: false, error: :stopping) if stopping?
 
               monitor = { path: monitor } if monitor.is_a?(String)
-              next unless monitor.is_a?(Hash) && monitor[:path].is_a?(String) && !monitor[:path].strip.empty?
+              path = monitor_path(monitor: monitor)
+              next unless path
 
-              # A temporarily unmounted directory must keep its previous manifest.
-              path = ::File.expand_path(monitor[:path])
-              next unless ::File.directory?(path) && ::File.readable?(path) && !::File.symlink?(path)
-
-              result = ingest_corpus_path(path: path, owner: owner, dry_run: dry_run, force: force, filter: filter, **monitor.slice(:extensions).compact)
+              watch[:monitor] = monitor.merge(path: path) if watch
+              result = ingest_corpus_path(
+                path: path, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch,
+                **monitor.slice(:extensions).compact
+              )
               total[:monitors_processed] += 1
               result.each { |key, count| total[key] += count if count.is_a?(Integer) && total.key?(key) }
               next if result[:success]
@@ -157,6 +186,15 @@ module Legion
             total
           end
           private_class_method :ingest_monitors
+
+          # A temporarily unmounted directory must keep its previous manifest.
+          def monitor_path(monitor:, **)
+            return unless monitor.is_a?(Hash) && monitor[:path].is_a?(String) && !monitor[:path].strip.empty?
+
+            path = ::File.expand_path(monitor[:path])
+            path if ::File.directory?(path) && ::File.readable?(path) && !::File.symlink?(path)
+          end
+          private_class_method :monitor_path
 
           def ingest_content(content:, source_type: :text, metadata: {}, **)
             owner = Legion::Extensions::Knowledge::Helpers::ApolloModels.corpus_identity
@@ -186,9 +224,9 @@ module Legion
           end
           private_class_method :process_file
 
-          def process_sections(sections:, owner:, dry_run:, force:, filter:, **)
+          def process_sections(sections:, owner:, dry_run:, force:, filter:, watch: nil, **)
             total = { created: 0, skipped: 0, updated: 0, failed: 0 }
-            return total.merge(error: :stopping) if stopping?
+            return total.merge(error: :stopping) if stopping?(watch: watch)
 
             chunks = Legion::Extensions::Knowledge::Helpers::Chunker.chunk(sections: sections)
             return total.merge(created: chunks.length) if dry_run
@@ -199,15 +237,15 @@ module Legion
             unique = chunks.uniq { |chunk| chunk[:content_hash] }
             total[:skipped] = chunks.size - unique.size
             unique.each_slice(size) do |batch|
-              return total.merge(error: :stopping) if stopping?
+              return total.merge(error: :stopping) if stopping?(watch: watch)
 
-              selected = filter_chunks(chunks: batch, filter: filter)
-              return total.merge(error: :stopping) if stopping?
+              selected = filter_chunks(chunks: batch, filter: filter, watch: watch)
+              return total.merge(error: :stopping) if stopping?(watch: watch)
 
               total[:skipped] += batch.size - selected.size
               next if selected.empty?
 
-              write_batch(chunks: selected, owner: owner, force: force, total: total)
+              write_batch(chunks: selected, owner: owner, force: force, total: total, watch: watch)
               break if total[:error] == :stopping
             end
             total
@@ -220,20 +258,22 @@ module Legion
           end
           private_class_method :process_sections
 
-          def write_batch(chunks:, owner:, force:, total:, **)
-            return total.merge!(error: :stopping) if stopping?
+          def write_batch(chunks:, owner:, force:, total:, watch: nil, **)
+            return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
             pending = force ? chunks : missing_chunks(chunks: chunks, principal_id: owner[:identity_principal_id])
             total[:skipped] += chunks.size - pending.size
             return if pending.empty?
-            return total.merge!(error: :stopping) if stopping?
+            return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
-            embeddings = batch_embed_chunks(chunks: pending)
+            embeddings = batch_embed_chunks(chunks: pending) { wait_for_io(watch: watch) }
             pending.each_with_index do |chunk, index|
-              return total.merge!(error: :stopping) if stopping?
+              return total.merge!(error: :stopping) if stopping?(watch: watch)
 
               embedding = embeddings[index]
               if embedding
+                return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
+
                 outcome = upsert_chunk_with_embedding(chunk: chunk, embedding: embedding, owner: owner, force: force)
                 total[outcome] += 1
                 total[:error] = :write_failed if outcome == :failed
@@ -256,7 +296,7 @@ module Legion
           end
           private_class_method :missing_chunks
 
-          def filter_chunks(chunks:, filter:, **)
+          def filter_chunks(chunks:, filter:, watch: nil, **)
             return chunks unless filter
 
             prompt = settings[:ingest][:filter_prompt]
@@ -264,7 +304,7 @@ module Legion
 
             decisions = {}
             chunks.select do |chunk|
-              break [] if stopping?
+              break [] unless wait_for_io(watch: watch)
 
               hash = chunk.fetch(:content_hash)
               decisions.fetch(hash) do
@@ -297,7 +337,7 @@ module Legion
           end
           private_class_method :llm_structured_available?
 
-          def batch_embed_chunks(chunks:, **)
+          def batch_embed_chunks(chunks:, **, &)
             # Both LLM and Apollo are optional plugins in standalone Knowledge.
             return {} unless defined?(Legion::LLM) && defined?(Legion::Extensions::Apollo::Runners::Knowledge)
 
@@ -308,7 +348,7 @@ module Legion
             results = if Legion::LLM.respond_to?(:embed_batch)
                         llm_embed_batch(texts, dimensions: dimensions, task: :document)
                       elsif Legion::LLM.respond_to?(:embed)
-                        embed_individually(texts: texts, dimensions: dimensions)
+                        embed_individually(texts: texts, dimensions: dimensions, &)
                       end
             index_embeddings(results: results, count: chunks.size, dimensions: dimensions)
           rescue Legion::LLM::LLMError => e
@@ -333,7 +373,7 @@ module Legion
 
           def embed_individually(texts:, dimensions:, **)
             texts.each_with_index.filter_map do |text, index|
-              break [] if stopping?
+              break [] if stopping? || (index.positive? && block_given? && !yield)
 
               result = llm_embed(text, dimensions: dimensions, task: :document)
               result.merge(index: index) if result.is_a?(Hash)
@@ -407,10 +447,10 @@ module Legion
           end
           private_class_method :ingest_to_apollo
 
-          def retire_file(file_path:, owner:, **)
+          def retire_file(file_path:, owner:, watch: nil, **)
             content = "Retired document: #{file_path}"
             embedding = batch_embed_chunks(chunks: [{ content: content }])[0]
-            return false if stopping? || !embedding
+            return false if !embedding || !wait_for_io(watch: watch)
 
             result = ingest_knowledge(
               content,

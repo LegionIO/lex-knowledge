@@ -48,13 +48,13 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
     it 'returns monitors hash from resolve_monitors' do
       allow(Legion::Extensions::Knowledge::Runners::Monitor)
         .to receive(:resolve_monitors).and_return([monitor])
-      expect(instance.args).to eq({ monitors: [monitor] })
+      expect(instance.args).to eq({ monitors: [monitor], scheduled: true })
     end
 
     it 'returns empty monitors array when none configured' do
       allow(Legion::Extensions::Knowledge::Runners::Monitor)
         .to receive(:resolve_monitors).and_return([])
-      expect(instance.args).to eq({ monitors: [] })
+      expect(instance.args).to eq({ monitors: [], scheduled: true })
     end
   end
 

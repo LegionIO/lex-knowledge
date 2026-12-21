@@ -88,6 +88,7 @@ extensions:
     corpus_path: null
     actors:
       watcher_interval: 300
+      watcher_operations_per_second: 0
       maintenance_interval: 21600
     ingest:
       batch_size: 32
@@ -142,6 +143,17 @@ PDF and DOCX files. PDF and DOCX extraction requires the corresponding
 Legion Data extractors. Scans skip hidden entries, symbolic links and
 temporary Word owner files (`~$*.docx`).
 Each directory keeps its own manifest. Missing directories are left alone.
+
+Set `extensions.knowledge.actors.watcher_operations_per_second` to a positive
+integer to space out file hashes, parsing, filter calls, duplicate checks,
+embedding requests and Apollo writes across the scheduled scan. For example,
+`1` starts at most one of these operations per second. This controls the
+start rate, not the size of a single file or batch. The default `0` leaves
+pacing off. Manually submitted jobs keep their normal speed.
+
+Removing a monitor stops its scheduled scan at the next operation boundary.
+Completed files keep their checkpoints. Set `extensions.knowledge.enabled` to
+`false` before startup to disable the entire extension.
 
 For each file, Knowledge checks distinct hashes in batches of up to
 `ingest.batch_size`. Each lookup selects only live hashes for this principal.

@@ -71,8 +71,9 @@ module Legion
             quality_report_limit: 10
           },
           actors:          {
-            watcher_interval:     300,
-            maintenance_interval: 21_600
+            watcher_interval:              300,
+            watcher_operations_per_second: 0,
+            maintenance_interval:          21_600
           }
         }
       end
