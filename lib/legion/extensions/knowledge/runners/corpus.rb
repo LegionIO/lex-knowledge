@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/knowledge/helpers/corpus_identity'
+
 module Legion
   module Extensions
     module Knowledge
@@ -11,12 +13,18 @@ module Legion
 
           module_function
 
-          def manifest_path(path:, **)
-            Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: path)
+          def manifest_path(path:, request_identity: PROCESS_CALL, **)
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
+            return unless owner
+
+            Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: path, principal_id: owner[:identity_principal_id])
           end
 
-          def corpus_stats(path:, extensions: nil, **)
+          def corpus_stats(path:, extensions: nil, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
+
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
 
             return { success: false, error: 'path does not exist' } unless ::File.exist?(path)
 

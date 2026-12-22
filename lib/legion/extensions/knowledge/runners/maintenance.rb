@@ -15,23 +15,26 @@ module Legion
 
           module_function
 
-          def detect_orphans(path:, **)
+          def detect_orphans(path:, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
 
-            principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
-            orphan_report(path: path, principal_id: principal_id)
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless owner
+
+            orphan_report(path: path, principal_id: owner[:identity_principal_id])
           rescue IOError, SystemCallError, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance.detect_orphans', path: path)
             { success: false, error: e.message }
           end
 
-          def cleanup_orphans(path:, dry_run: true, **)
+          def cleanup_orphans(path:, dry_run: true, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
             return { success: false, error: :invalid_dry_run } unless dry_run.equal?(true) || dry_run.equal?(false)
 
-            principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
-            return { success: false, error: 'identity_required' } unless principal_id
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
+            return { success: false, error: 'identity_required' } unless owner
 
+            principal_id = owner[:identity_principal_id]
             detection = orphan_report(path: path, principal_id: principal_id, strict: !dry_run)
             return detection.merge(archived: 0, files_cleaned: 0, dry_run: dry_run) if detection[:orphan_count].zero?
             return detection.merge(archived: detection[:orphan_count], files_cleaned: detection[:orphan_files].size, dry_run: true) if dry_run
@@ -55,22 +58,25 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def reindex(path:, **)
+          def reindex(path:, request_identity: PROCESS_CALL, **)
             # Let the scan commit checkpoints only after each file succeeds.
-            Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: path, force: true)
+            Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: path, force: true, request_identity: request_identity)
           rescue IOError, SystemCallError, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance.reindex', path: path)
             { success: false, error: e.message }
           end
 
-          def health(path: nil, **)
+          def health(path: nil, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
+
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless owner
 
             resolved = path.nil? ? settings[:corpus_path] : path
             return { success: false, error: 'corpus_path is required' } if resolved.nil? || resolved.to_s.empty?
 
             resolved = ::File.expand_path(resolved)
-            principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
+            principal_id = owner[:identity_principal_id]
             scan_entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: resolved)
             store_path = Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: resolved, principal_id: principal_id)
             manifest_file = ::File.exist?(store_path)
@@ -90,10 +96,13 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def quality_report(limit: nil, **)
+          def quality_report(limit: nil, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
 
-            principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless owner
+
+            principal_id = owner[:identity_principal_id]
             unless principal_id && Legion::Data.connected?
               return { success: true, hot_chunks: [], cold_chunks: [], low_confidence: [], poor_retrieval: [],
                        summary: { total_queries: 0, avg_retrieval_score: nil, chunks_never_accessed: 0, chunks_below_threshold: 0 } }

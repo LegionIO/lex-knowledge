@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.24] - 2026-12-22
+
+### Fixed
+- Store inline HTTP text and resolve duplicate chunks under the signed-in person's private principal. Use that principal for quality reports.
+- Require the process owner for HTTP file ingestion, scans, monitor changes and maintenance, including previews. Reject missing or unmapped identities before reading the source. Keep scheduled jobs and trusted in-process calls on their existing owner.
+
 ## [0.6.23] - 2026-12-22
 
 ### Added

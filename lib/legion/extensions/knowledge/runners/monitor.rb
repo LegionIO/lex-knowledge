@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/knowledge/helpers/corpus_identity'
+
 module Legion
   module Extensions
     module Knowledge
@@ -11,7 +13,9 @@ module Legion
 
           module_function
 
-          def resolve_monitors(**)
+          def resolve_monitors(request_identity: PROCESS_CALL, **)
+            return [] unless Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+
             monitors = normalize_monitors(monitors: settings[:monitors])
             path = settings[:corpus_path]
             return monitors if path.to_s.strip.empty?
@@ -24,8 +28,11 @@ module Legion
             []
           end
 
-          def add_monitor(path:, extensions: nil, label: nil, **)
+          def add_monitor(path:, extensions: nil, label: nil, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
+
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
 
             abs_path = ::File.expand_path(path)
             return { success: false, error: "Path #{abs_path} does not exist or is not a directory" } unless ::File.directory?(abs_path)
@@ -47,7 +54,10 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def remove_monitor(identifier:, **)
+          def remove_monitor(identifier:, request_identity: PROCESS_CALL, **)
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
+
             existing = normalize_monitors(monitors: settings[:monitors])
             found = existing.find { |m| m[:path] == identifier || m[:label] == identifier }
             return { success: false, error: "Monitor '#{identifier}' not found" } unless found
@@ -59,11 +69,17 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def list_monitors(**)
+          def list_monitors(request_identity: PROCESS_CALL, **)
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
+
             { success: true, monitors: resolve_monitors }
           end
 
-          def monitor_status(**)
+          def monitor_status(request_identity: PROCESS_CALL, **)
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
+
             monitors = resolve_monitors
             return { success: true, total_monitors: 0, total_files: 0 } if monitors.empty?
 

@@ -279,15 +279,24 @@ Invalid limits raise `ArgumentError` before the matcher reads the document.
 
 ### Private queries and maintenance
 
-The host passes the authenticated middleware request to `query` and
-`retrieve`. A local human must match the bound process identity. A
-signed human needs one active identity mapping for that login provider
+The host passes the authenticated middleware request as `request_identity:`
+for queries, ingestion, status, maintenance and monitor operations.
+Always pass the middleware result, even when it is `nil`. A local human
+must match the bound process identity. A signed human needs one active
+identity mapping for that login provider
 and issuer-scoped key. Missing, ambiguous and non-human identities return
 `identity_required`. Signed requests also return `identity_required` with
 no sources when Data is offline, an identity model is unavailable, or a
 model still points to a previous database connection. The host owns model
 loading and reconnection. Trusted in-process jobs without a request continue
 using the process principal. A request body cannot choose a database ID.
+
+Inline text, duplicate checks and quality reports use the caller's own private
+principal. File and directory operations use the process owner's existing
+principal. An HTTP caller must match that owner before the host inspects a
+path, scans a directory, reads a manifest, manages monitors or runs cleanup.
+The same check applies to previews. A different mapped user can submit
+inline text without acquiring access to the daemon's files.
 
 Set `expand_neighbors: true` on `retrieve` or `query` to include adjacent
 chunks from the same section and revision. Knowledge uses

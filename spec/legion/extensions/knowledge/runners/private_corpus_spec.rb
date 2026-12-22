@@ -10,12 +10,14 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
   let(:maintenance) { Legion::Extensions::Knowledge::Runners::Maintenance }
   let(:resolver) { Legion::Extensions::Knowledge::Helpers::CorpusIdentity }
   let(:request_class) do
-    klass = Struct.new(:kind, :source, :key) do
+    klass = Struct.new(:kind, :source, :key, :canonical_name) do
       def to_caller_hash(**)
         { requested_by: { type: kind, principal_id: key } }
       end
     end
     stub_const('Legion::Identity::Request', klass)
+    stub_const('Legion::Identity::Request::SOURCE_NORMALIZATION', { local: :system }.freeze)
+    klass
   end
 
   # The installed named models bind to a connection at load time. Keep that
@@ -97,6 +99,126 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
       source_context: Legion::JSON.dump(context), identity_principal_id: owner, access_scope: scope, status: status,
       **attrs
     )
+  end
+
+  context 'when the host supplies a request identity' do
+    include_context 'a corpus writer'
+
+    let(:ingest) { Legion::Extensions::Knowledge::Runners::Ingest }
+    let(:monitor) { Legion::Extensions::Knowledge::Runners::Monitor }
+    let(:corpus) { Legion::Extensions::Knowledge::Runners::Corpus }
+    let(:local) { request_class.new(:human, :system, 'system:reader', 'reader').freeze }
+    let(:denied) { { success: false, error: 'identity_required' } }
+
+    before do
+      allow(Legion::Identity::Process).to receive(:kind).and_return(:human)
+      allow(Legion::Identity::Process).to receive(:source).and_return(:local)
+      process_identity[:db_principal_id] = 92
+    end
+
+    it 'uses the signed caller for inline ownership, duplicate checks and quality reports without granting access to local sources' do
+      provider = Legion::Data::Model::Identity::Provider.create(name: 'kerberos', provider_type: 'authenticate', facing: 'human')
+      person = Legion::Data::Model::Identity::Principal.create(canonical_name: 'writer', kind: 'human')
+      key = "human:#{'7' * 64}"
+      login = Legion::Data::Model::Identity::Identity.create(provider_id: provider.id, provider_identity_key: key, active: true, principal_id: person.id)
+      request = request_class.new(:human, :kerberos, key, 'reader').freeze
+      claims = { access_scope: 'global', identity_principal_id: 92, identity_id: 73, identity_canonical_name: 'reader' }
+      input = { content: 'New planting guide', request_identity: request, metadata: claims.merge(tags: ['planting']), **claims }
+
+      expect(ingest.ingest_content(**input)).to include(success: true, chunks: 1)
+      payload = writes.fetch(0)
+      expect(payload).to include(access_scope: 'private', identity_principal_id: person.id, identity_id: nil, identity_canonical_name: nil)
+      expect(payload[:context]).to include(source_origin: 'inline', labels: ['planting'])
+      expect(payload[:context]).not_to include(:identity_principal_id, :identity_id, :identity_canonical_name)
+      document(index: 0, text: 'Host row', owner: 92, access_count: 2, content_hash: payload.fetch(:content_hash))
+      expect(resolver.process_owner?(request_identity: request)).to be(false)
+      expect(ingest.ingest_file(file_path: path, request_identity: request, **claims)).to eq(denied)
+      expect(monitor.list_monitors(request_identity: request)).to eq(denied)
+
+      process_identity[:db_principal_id] = nil
+      expect(ingest.ingest_content(**input)).to include(success: true, chunks: 1)
+      mine = document(index: 0, text: input[:content], owner: person.id, access_count: 3, content_hash: payload.fetch(:content_hash))
+      expect(ingest.ingest_content(**input)).to include(success: true, chunks: 0)
+      expect(maintenance.quality_report(request_identity: request)[:hot_chunks]).to contain_exactly(include(id: mine.id))
+
+      process_identity[:db_principal_id] = person.id
+      expect(resolver.process_owner?(request_identity: request)).to be(true)
+      login.update(active: false)
+      expect(ingest.ingest_content(**input)).to include(denied)
+      expect(resolver.process_owner?(request_identity: request)).to be(false)
+      expect(writes.size).to eq(2)
+    end
+
+    it 'rejects absent, unverified and unbound callers before embedding or reading a local source, including previews' do
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:root_key)
+      expect(Legion::Extensions::Knowledge::Helpers::ManifestStore).not_to receive(:load)
+      expect(Legion::Extensions::Knowledge::Helpers::Parser).not_to receive(:parse)
+      expect(ingest).not_to receive(:llm_embed_batch)
+      expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
+      allow(Legion::Data).to receive(:connected?).and_return(false)
+      invalid = [nil, local.to_h, local.dup, :process, request_class.new(:worker, :system, 'system:reader', 'reader').freeze,
+                 request_class.new(:human, :system, 'system:other', 'reader').freeze, request_class.new(:human, :jwt, "human:#{'8' * 64}").freeze]
+      invalid.each do |identity|
+        scope = { request_identity: identity, identity_principal_id: 92, access_scope: 'global' }
+        expect(ingest.ingest_content(content: 'test', **scope)).to eq(denied.merge(status: :failed))
+        expect(ingest.ingest_file(file_path: path, **scope)).to eq(denied)
+        expect(ingest.ingest_corpus(path: directory, dry_run: true, **scope)).to eq(denied)
+        expect(ingest.ingest_corpus(monitors: [directory], scheduled: true, **scope)).to eq(denied)
+        expect(ingest.scan_corpus(path: directory, **scope)).to eq(denied)
+        expect(maintenance.health(path: directory, **scope)).to eq(denied)
+        expect(maintenance.detect_orphans(path: directory, **scope)).to eq(denied)
+        expect(maintenance.cleanup_orphans(path: directory, dry_run: false, **scope)).to eq(denied)
+        expect(maintenance.reindex(path: directory, **scope)).to eq(denied)
+        expect(maintenance.quality_report(**scope)).to eq(denied)
+        expect(corpus.corpus_stats(path: directory, **scope)).to eq(denied)
+        expect(corpus.manifest_path(path: directory, **scope)).to be_nil
+      end
+      process_identity[:db_principal_id] = nil
+      expect(resolver.process_owner?(request_identity: local)).to be(false)
+      expect(ingest.ingest_content(content: 'test', request_identity: local)).to include(denied)
+      expect(ingest.ingest_corpus(path: directory, request_identity: local)).to eq(denied)
+    end
+
+    it 'keeps monitor configuration private and unchanged on rejected requests' do
+      settings = Legion::Settings[:extensions][:knowledge]
+      settings[:monitors] = [directory]
+      expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)
+      expect(File).not_to receive(:directory?).with(path)
+      expect(monitor.add_monitor(path: path, request_identity: nil)).to eq(denied)
+      expect(monitor.remove_monitor(identifier: directory, request_identity: nil)).to eq(denied)
+      expect(monitor.list_monitors(request_identity: nil)).to eq(denied)
+      expect(monitor.monitor_status(request_identity: nil)).to eq(denied)
+      expect(monitor.resolve_monitors(request_identity: nil)).to be_empty
+      expect(settings[:monitors]).to eq([directory])
+    end
+
+    it 'keeps an empty watcher idle and skips caller lookups for disabled ingestion' do
+      expect(resolver).not_to receive(:current)
+      expect(resolver).not_to receive(:for_request)
+      expect(ingest.ingest_corpus(scheduled: true)).to include(success: true, monitors_processed: 0)
+      Legion::Settings[:extensions][:knowledge][:enabled] = false
+      expect(ingest.ingest_corpus(path: directory, request_identity: local)).to include(error: :disabled)
+      expect(ingest.ingest_content(content: 'test', request_identity: local)).to include(error: :disabled)
+    end
+
+    it 'keeps the bound local owner for files, scheduled scans and manifests regardless of request fields' do
+      File.write(path, 'Local guide')
+      scope = { request_identity: local, access_scope: 'global', identity_principal_id: 50, owner: { identity_principal_id: 50 } }
+      expect(resolver.process_owner?(request_identity: local)).to be(true)
+      expect(monitor.add_monitor(path: directory, **scope)).to include(success: true)
+      expect(monitor.list_monitors(**scope)[:monitors]).to contain_exactly(include(path: directory))
+      expect(monitor.monitor_status(**scope)).to include(total_monitors: 1, total_files: 1)
+      expect(ingest.scan_corpus(path: directory, **scope)).to include(success: true, file_count: 1)
+      expect(ingest.ingest_file(file_path: path, **scope)).to include(success: true, chunks_created: 1)
+      expect(ingest.ingest_corpus(path: directory, **scope)).to include(success: true, files_added: 1)
+      expect(ingest.ingest_corpus(scheduled: true)).to include(success: true, files_added: 0, monitors_processed: 1)
+      expect(maintenance.health(path: directory, **scope)[:local]).to include(manifest_exists: true)
+      expect(maintenance.cleanup_orphans(path: directory, **scope)).to include(success: true, archived: 0)
+      expect(monitor.remove_monitor(identifier: directory, **scope)).to include(success: true)
+      expect(writes.size).to eq(2)
+      expect(writes).to all(include(access_scope: 'private', identity_principal_id: 92, identity_id: 73, identity_canonical_name: 'reader'))
+    end
   end
 
   it 'restores authorized citation coordinates and limits legacy neighbors to one section and revision' do

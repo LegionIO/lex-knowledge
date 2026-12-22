@@ -18,9 +18,6 @@ module Legion
           extend Legion::JSON::Helper
           extend Legion::Settings::Helper
 
-          PROCESS_CALL = Object.new.freeze
-          private_constant :PROCESS_CALL
-
           module_function
 
           def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)

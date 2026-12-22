@@ -21,8 +21,11 @@ module Legion
 
           module_function
 
-          def scan_corpus(path:, extensions: nil, **)
+          def scan_corpus(path:, extensions: nil, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
+
+            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+            return { success: false, error: 'identity_required' } unless authorized
 
             opts = { path: path }
             opts[:extensions] = extensions if extensions
@@ -48,13 +51,13 @@ module Legion
             required:   %w[relevant confidence]
           }.freeze
 
-          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, **)
-            monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors
-            return ingest_monitors(monitors: [], owner: {}) if !path && monitors.empty?
+          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, request_identity: PROCESS_CALL, **)
+            monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors(request_identity: request_identity)
+            return ingest_monitors(monitors: [], owner: {}) if request_identity.equal?(PROCESS_CALL) && !path && monitors.empty?
             return { success: false, error: :disabled } unless settings[:enabled] == true
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
-            return { success: false, error: 'identity_required' } if !dry_run && owner.empty?
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: !dry_run)
+            return { success: false, error: 'identity_required' } unless owner
 
             return ingest_corpus_path(path: ::File.expand_path(path), owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
 
@@ -238,11 +241,11 @@ module Legion
           end
           private_class_method :monitor_path
 
-          def ingest_content(content:, source_type: :text, metadata: {}, **)
+          def ingest_content(content:, source_type: :text, metadata: {}, request_identity: PROCESS_CALL, **)
             return { success: false, status: :failed, error: :disabled } unless settings[:enabled] == true
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
-            return { success: false, status: :failed, error: 'identity_required' } if owner.empty?
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
+            return { success: false, status: :failed, error: 'identity_required' } unless owner&.key?(:identity_principal_id)
 
             location = "content://#{source_type}/#{SecureRandom.uuid}"
             info = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source(
@@ -256,11 +259,11 @@ module Legion
               source_type: source_type, metadata: metadata }.compact
           end
 
-          def ingest_file(file_path:, force: false, filter: true, **)
+          def ingest_file(file_path:, force: false, filter: true, request_identity: PROCESS_CALL, **)
             return { success: false, error: :disabled } unless settings[:enabled] == true
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current
-            return { success: false, error: 'identity_required' } if owner.empty?
+            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
+            return { success: false, error: 'identity_required' } unless owner
 
             file = process_file(file_path: file_path, owner: owner, dry_run: false, force: force, filter: filter)
             { success: file[:error].nil?, error: file[:error], file: file_path, chunks_created: file[:created],

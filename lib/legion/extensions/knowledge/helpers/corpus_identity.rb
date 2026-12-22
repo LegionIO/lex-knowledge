@@ -6,6 +6,11 @@ require 'legion/logging/helper'
 module Legion
   module Extensions
     module Knowledge
+      # Only trusted in-process calls omit the request. The HTTP host always
+      # supplies the middleware result, including nil for an unresolved caller.
+      PROCESS_CALL = Object.new.freeze
+      private_constant :PROCESS_CALL
+
       module Helpers
         module CorpusIdentity
           extend Legion::Data::Helper
@@ -25,6 +30,34 @@ module Legion
 
               { access_scope: 'private', identity_principal_id: principal, identity_id: Legion::Identity::Process.db_identity_id,
                 identity_canonical_name: Legion::Identity::Process.canonical_name }.freeze
+            end
+
+            # Inline text belongs to the authenticated caller. A signed login
+            # does not inherit the process's identity record or display name.
+            def content_owner(request_identity:, **)
+              return current if request_identity.equal?(PROCESS_CALL)
+
+              principal = for_request(request_identity: request_identity)
+              return unless principal
+
+              { access_scope: 'private', identity_principal_id: principal, identity_id: nil, identity_canonical_name: nil }.freeze
+            end
+
+            # A request may use the process's files only as their existing
+            # owner. A standalone process can still preview an unowned folder.
+            def source_owner(request_identity:, require_principal: false, **)
+              owner = current
+              if request_identity.equal?(PROCESS_CALL)
+                return if require_principal && owner.empty?
+
+                return owner
+              end
+
+              owner if !owner.empty? && owner[:identity_principal_id] == for_request(request_identity: request_identity)
+            end
+
+            def process_owner?(request_identity:, **)
+              request_identity.equal?(PROCESS_CALL) || !source_owner(request_identity: request_identity).nil?
             end
 
             # Only a resolved middleware object can select an HTTP caller.
