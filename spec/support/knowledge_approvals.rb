@@ -15,7 +15,8 @@ RSpec.shared_context 'local knowledge approvals' do
   let(:root) { File.join(@directory, 'settings') }
   let(:private_directory) { File.join(root, '.knowledge-sources') }
   let(:state_path) { File.join(private_directory, 'approvals') }
-  let(:revocation) { { agent_id: selector[:agent_id], path: path, purpose: :reference, owner: owner } }
+  let(:selection) { selector.merge(path: path, purpose: :reference, owner: owner) }
+  let(:revocation) { selection.merge(revision: row[:revision]) }
 
   # Corpus-only installations do not need Apollo. This is the typed provider
   # contract used by the unit tests, not an alternate production provider.

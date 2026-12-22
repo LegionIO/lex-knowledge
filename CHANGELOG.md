@@ -7,6 +7,7 @@
 - Persist owner-managed approval metadata with restrictive permissions and atomic updates. Recheck expiry, identity, file revisions and revocation at use. Forget only the requested agent and relationship, including interrupted updates.
 
 ### Fixed
+- Limit withdrawals to the exact selected project and approval revision. A delayed command cannot withdraw a newer approval for the same path.
 - Honor disabled Knowledge settings before reading any local reference. Reject linked aliases that could expose private approval metadata through corpus ingestion.
 
 ## [0.6.22] - 2026-12-21

@@ -106,14 +106,14 @@ module Legion
             [stat.dev, stat.ino, stat.size, stat.mtime.to_r.to_s, stat.ctime.to_r.to_s]
           end
 
-          def revision(row:, stat:)
+          def revision_digest(row:, stat:)
             # A same-byte replacement is still a different operator approval.
             fields = row.values_at(:agent_id, :scope, :purpose, :path, :sha256, :document_id, :expires_at, :approval_id)
             Digest::SHA256.hexdigest(json_dump([fields, fingerprint(stat: stat)])).freeze
           end
 
           def valid_revision?(row:, stat:)
-            row[:revision] == revision(row: row, stat: stat)
+            row[:revision] == revision_digest(row: row, stat: stat)
           end
         end
       end

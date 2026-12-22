@@ -23,7 +23,7 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovalFile do
     expect(provider.current_ids(**selector)).to be_empty
   end
 
-  it 'uses the agent and persistent owner when revoking obsolete project generations' do
+  it 'revokes the selected project only, even when other grants share the same agent and path' do
     other_scope = selector.merge(scope: 'b' * 64)
     other_agent = selector.merge(agent_id: 'instance-two')
     stranger = selector.merge(scope: 'c' * 64)
@@ -32,11 +32,17 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovalFile do
       grant = provider.approval(**context, path: path, approved: true)
       expect(store.grant!(row: grant, owner: context == stranger ? '1' * 64 : owner)).to be(true)
     end
+    expect(store.revision(**selection)).to eq(row[:revision])
+    expect(store.revision(**selection, owner: '2' * 64)).to be_nil
     expect(store.revoke!(**revocation, owner: '2' * 64)).to be(false)
     expect(store.revoke!(**revocation, purpose: :release_check)).to be(false)
+    expect(store.revoke!(**revocation, scope: other_scope[:scope])).to be(false)
+    expect(store.revoke!(**revocation.except(:scope))).to be(false)
+    expect(store.revoke!(**revocation.except(:revision))).to be(false)
     expect(store.revoke!(**revocation)).to be(true)
+    expect(store.revision(**selection)).to be_nil
     expect(provider.current(**selector)).to be_empty
-    expect(provider.current(**other_scope)).to be_empty
+    expect(provider.current(**other_scope).size).to eq(1)
     expect(provider.current(**other_agent).size).to eq(1)
     expect(provider.current(**stranger).size).to eq(1)
   end
@@ -45,15 +51,18 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovalFile do
     expect(store.grant!(row: row, owner: owner)).to be(true)
     File.unlink(path)
     config[:enabled] = false
+    expect(store.revision(**selection)).to eq(row[:revision])
     expect(store.revoke!(**revocation)).to be(true)
     expect(Legion::JSON.load(File.read(state_path))).to be_empty
   end
 
   it 'rolls back only the revision issued by a delayed operator command' do
     expect(store.grant!(row: row, owner: owner)).to be(true)
+    stale = store.revision(**selection)
     updated = provider.approval(**selector, path: path, approved: true)
     expect(store.grant!(row: updated, owner: owner)).to be(true)
-    expect(store.revoke!(**revocation, revision: row[:revision])).to be(false)
+    expect(store.revoke!(**revocation, revision: stale)).to be(false)
+    expect(store.revision(**selection)).to eq(updated[:revision])
     expect(provider.current_revisions(**selector)).to eq(updated[:document_id] => updated[:revision])
     expect(store.revoke!(**revocation, revision: updated[:revision])).to be(true)
     expect(provider.current_ids(**selector)).to be_empty

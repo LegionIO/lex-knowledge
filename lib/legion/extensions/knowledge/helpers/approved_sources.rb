@@ -11,7 +11,7 @@ module Legion
         # A trusted local operator approves an exact file for a single GAIA
         # scope. Only an operator grant or explicitly configured metadata can
         # activate an approval. No watcher, task or past ingestion can do so.
-        class ApprovedSources
+        module ApprovedSources
           extend Legion::Extensions::Knowledge::Helpers::SourceRevision
 
           class << self
@@ -36,7 +36,7 @@ module Legion
                 next unless reference
 
                 binding = metadata.merge(sha256: hash.freeze, document_id: reference.id, approval_id: SecureRandom.hex(32).freeze)
-                binding.merge(revision: revision(row: binding, stat: stat)).freeze
+                binding.merge(revision: revision_digest(row: binding, stat: stat)).freeze
               end
             end
 

@@ -110,7 +110,8 @@ The private `.knowledge-sources/approvals` file under the first native
 settings directory holds metadata, including absolute paths, and never
 stores source contents. It is separate from the JSON settings loader.
 Each decision checks the current grant, scope, expiry, file identity and
-content digest. Removing the grant takes effect without a restart. A
+content digest. Withdrawal targets the same project, purpose and exact
+approval revision, then takes effect without a restart. A
 changed or replaced file needs new approval even if its text is restored.
 Forgetting a relationship clears its managed approvals and leaves the
 original files untouched.

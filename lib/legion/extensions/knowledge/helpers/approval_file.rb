@@ -19,6 +19,7 @@ module Legion
           DIRECTORY = '.knowledge-sources'
           FILENAME = 'approvals'
           STAGING = 'pending'
+          SELECTOR = %i[agent_id scope path purpose].freeze
 
           def self.remote_invocable?(**)
             false
@@ -44,29 +45,39 @@ module Legion
 
           def grant!(row:, owner:, **)
             return false unless settings[:enabled] == true && digest?(value: owner) && current_record?(row: row)
-            return false unless independent?(agent_id: row[:agent_id], path: row[:path], purpose: row[:purpose])
+
+            key = row.slice(*SELECTOR)
+            return false unless independent?(key: key)
 
             update(create: true) do |entries|
-              entries.reject! do |entry|
-                other = entry[:row]
-                entry[:owner] == owner && other.values_at(:agent_id, :scope, :path, :purpose) == row.values_at(:agent_id, :scope, :path, :purpose)
-              end
+              next if entries.any? { |entry| entry[:row].slice(*SELECTOR) == key && entry[:owner] != owner }
+
+              entries.reject! { |entry| entry[:row].slice(*SELECTOR) == key }
               entries << { owner: owner, row: row }
             end
           end
 
-          # Use a revision for precise rollback after a concurrent ownership
-          # change. An ordinary withdrawal also works after source deletion.
-          def revoke!(agent_id:, owner:, path:, purpose:, revision: nil, **)
-            return false unless valid_scope?(agent_id: agent_id, scope: owner) && independent?(agent_id: agent_id, path: path, purpose: purpose.to_s)
-            return false unless revision.nil? || digest?(value: revision)
-            return false unless ::File.directory?(@directory)
+          # Snapshot the exact managed approval to withdraw. It remains
+          # withdrawable after expiry or deletion of the original document.
+          def revision(agent_id:, owner:, scope:, path:, purpose:, **)
+            key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
+            return unless key
+
+            with_directory(write: false) do
+              rows = read_entries&.select { |entry| entry[:owner] == owner && entry[:row].slice(*SELECTOR) == key }
+              rows.first[:row][:revision].freeze if rows&.one?
+            end
+          end
+
+          # Compare inside the writer lock so a delayed rollback or withdrawal
+          # cannot revoke another project or a newly issued replacement.
+          def revoke!(agent_id:, owner:, path:, purpose:, scope: nil, revision: nil, **)
+            key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
+            return false unless key && digest?(value: revision)
 
             update do |entries|
               entries.reject! do |entry|
-                next if revision && entry[:row][:revision] != revision
-
-                entry[:owner] == owner && entry[:row].values_at(:agent_id, :path, :purpose) == [agent_id, path, purpose.to_s]
+                entry[:owner] == owner && entry[:row][:revision] == revision && entry[:row].slice(*SELECTOR) == key
               end
             end
           end
@@ -83,10 +94,18 @@ module Legion
 
           private
 
-          def independent?(agent_id:, path:, purpose:)
+          def selection(agent_id:, owner:, scope:, path:, purpose:)
+            return unless digest?(value: owner) && valid_scope?(agent_id: agent_id, scope: scope)
+            return unless valid_path?(path: path, purpose: purpose) && ::File.directory?(@directory)
+
+            key = snapshot(row: { agent_id: agent_id, scope: scope, path: path, purpose: purpose })
+            key if independent?(key: key)
+          end
+
+          def independent?(key:)
             configured = settings[:approved_sources]
             configured.is_a?(Array) && configured.size <= Legion::Extensions::Knowledge::MAX_APPROVALS && configured.none? do |row|
-              row.is_a?(Hash) && row.values_at(:agent_id, :path, :purpose) == [agent_id, path, purpose]
+              row.is_a?(Hash) && row.slice(*SELECTOR) == key
             end
           end
 
