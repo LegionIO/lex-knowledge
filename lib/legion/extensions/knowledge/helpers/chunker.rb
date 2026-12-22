@@ -28,7 +28,8 @@ module Legion
             overlap_chars = resolved_overlap * chars_per_token
 
             chunks = []
-            sections.each do |section|
+            sections.each_with_index do |section, index|
+              section = section.merge(section_index: index)
               chunks.concat(split_section(section: section, max_chars: max_chars, overlap_chars: overlap_chars, chars_per_token: chars_per_token))
             end
             chunks
@@ -77,13 +78,15 @@ module Legion
           # fit older apollo_entries.content_hash columns fixed at MD5 length.
           def build_chunk(section:, content:, index:, chars_per_token:, **)
             {
-              content:      content,
-              heading:      section[:heading],
-              section_path: section[:section_path],
-              source_file:  section[:source_file],
-              token_count:  content.length.ceildiv(chars_per_token),
-              chunk_index:  index,
-              content_hash: apollo_compatible_content_hash(content)
+              content:       content,
+              heading:       section[:heading],
+              section_path:  section[:section_path],
+              section_index: section[:section_index],
+              source_info:   section[:source_info],
+              source_file:   section[:source_file],
+              token_count:   content.length.ceildiv(chars_per_token),
+              chunk_index:   index,
+              content_hash:  apollo_compatible_content_hash(content)
             }
           end
           private_class_method :build_chunk

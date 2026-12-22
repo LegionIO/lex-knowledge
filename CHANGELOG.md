@@ -3,10 +3,15 @@
 ## [0.6.23] - 2026-12-22
 
 ### Added
+- Record confirmed Apollo IDs and occurrence coordinates in the private corpus manifest. Return current source IDs and revision citations, including shared chunks.
 - Resolve current, explicitly approved local document revisions for one GAIA agent, relationship, project and purpose. Keep JSON release checks separate from text references.
 - Persist owner-managed approval metadata with restrictive permissions and atomic updates. Recheck expiry, identity, file revisions and revocation at use. Forget only the requested agent and relationship, including interrupted updates.
 
 ### Fixed
+- Keep prior complete revisions visible when a replacement is interrupted. Reject unconfirmed publication, incomplete walks and changed mounts. Recheck ownership and protect shared chunks during cleanup.
+- Search Apollo's normalized and legacy document tags, restore scoped source metadata, and keep neighboring chunks within their own section and revision.
+- Honor disabled Knowledge settings on manual work. Resolve authenticated callers through their actual identity instead of inheriting the daemon's private access.
+- Mark filtering and synthesis as system work. Keep retrieval metrics separate from explicitly rated feedback and use the host's keyword event contract.
 - Limit withdrawals to the exact selected project and approval revision. A delayed command cannot withdraw a newer approval for the same path.
 - Honor disabled Knowledge settings before reading any local reference. Reject linked aliases that could expose private approval metadata through corpus ingestion.
 

@@ -16,6 +16,8 @@ module Legion
           module_function
 
           def detect_orphans(path:, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+
             principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
             orphan_report(path: path, principal_id: principal_id)
           rescue IOError, SystemCallError, Sequel::Error => e
@@ -24,17 +26,31 @@ module Legion
           end
 
           def cleanup_orphans(path:, dry_run: true, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+            return { success: false, error: :invalid_dry_run } unless dry_run.equal?(true) || dry_run.equal?(false)
+
             principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
+            return { success: false, error: 'identity_required' } unless principal_id
+
             detection = orphan_report(path: path, principal_id: principal_id, strict: !dry_run)
             return detection.merge(archived: 0, files_cleaned: 0, dry_run: dry_run) if detection[:orphan_count].zero?
             return detection.merge(archived: detection[:orphan_count], files_cleaned: detection[:orphan_files].size, dry_run: true) if dry_run
 
-            return { success: false, error: 'identity_required' } unless principal_id
+            files = confirmed_orphans(path: path, principal_id: principal_id, candidates: detection[:orphan_files])
+            return { success: false, archived: 0, error: :scope_changed } unless files
 
-            archived = archive_orphan_entries(files: detection[:orphan_files], principal_id: principal_id)
+            return { success: true, archived: 0, files_cleaned: 0, dry_run: false } if files.empty?
 
-            { success: true, archived: archived, files_cleaned: detection[:orphan_files].size, dry_run: false }
-          rescue IOError, SystemCallError, EncodingError, Legion::JSON::ParseError, Sequel::Error => e
+            receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
+            protected_ids = receipts.retained_ids(root: ::File.expand_path(path))
+            return { success: false, archived: 0, error: :incomplete_manifest } unless protected_ids
+
+            archived = archive_orphan_entries(files: files, principal_id: principal_id, protected_ids: protected_ids)
+            { success: true, archived: archived, files_cleaned: archived.positive? ? files.size : 0, dry_run: false }
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.manifest')
+            { success: false, error: :invalid_manifest }
+          rescue IOError, SystemCallError, EncodingError, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance.cleanup_orphans', path: path)
             { success: false, error: e.message }
           end
@@ -48,6 +64,8 @@ module Legion
           end
 
           def health(path: nil, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+
             resolved = path.nil? ? settings[:corpus_path] : path
             return { success: false, error: 'corpus_path is required' } if resolved.nil? || resolved.to_s.empty?
 
@@ -73,6 +91,8 @@ module Legion
           end
 
           def quality_report(limit: nil, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+
             principal_id = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
             unless principal_id && Legion::Data.connected?
               return { success: true, hot_chunks: [], cold_chunks: [], low_confidence: [], poor_retrieval: [],
@@ -176,7 +196,7 @@ module Legion
 
           def orphan_report(path:, principal_id:, strict: false)
             manifest_files = load_manifest_files(path: path, principal_id: principal_id, strict: strict)
-            apollo_files = load_apollo_source_files(path: path, principal_id: principal_id)
+            apollo_files = load_apollo_source_files(path: path, principal_id: principal_id).select { |file| in_corpus?(path: path, file: file) }
             orphan_files = apollo_files.uniq - manifest_files
             {
               success:              true,
@@ -206,19 +226,41 @@ module Legion
           private_class_method :load_apollo_source_files
 
           def in_corpus?(path:, file:)
-            return false unless file.is_a?(String) && !file.start_with?('content://')
+            return false unless file.is_a?(String) && !file.include?("\0") && ::File.absolute_path?(file) && ::File.expand_path(file) == file
 
-            ::File.expand_path(file).start_with?(::File.join(::File.expand_path(path), ''))
+            file.start_with?(::File.join(::File.expand_path(path), ''))
           end
           private_class_method :in_corpus?
 
-          def archive_orphan_entries(files:, principal_id:)
+          def confirmed_orphans(path:, principal_id:, candidates:)
+            root = ::File.expand_path(path)
+            key = Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: root)
+            checkpoint = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(corpus_path: root, principal_id: principal_id, strict: true)
+            return unless checkpoint.all? { |entry| entry[:root_key] == key }
+
+            retained = checkpoint.to_set { |entry| entry[:path] }
+            siblings = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.map { |monitor| monitor[:path] } - [root]
+            files = candidates.select do |file|
+              next false if retained.include?(file) || siblings.any? { |other| in_corpus?(path: other, file: file) }
+
+              Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file, expected_root: key)
+            end
+            return unless settings[:enabled] == true && Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id] == principal_id
+
+            files
+          end
+          private_class_method :confirmed_orphans
+
+          def archive_orphan_entries(files:, principal_id:, protected_ids:)
             context = Sequel.pg_jsonb_op(:source_context)
-            Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id,
-                                                     source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
-                                              .exclude(status: 'archived').exclude(context.get_text('chunk_index') => nil)
-                                              .where(context.get_text('source_file') => files)
-                                              .update(status: 'archived', updated_at: Time.now)
+            entries = Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id,
+                                                               source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
+                                                        .exclude(status: 'archived').exclude(context.get_text('chunk_index') => nil)
+                                                        .where(context.get_text('source_file') => files)
+            candidates = entries.select_map(:id).reject { |id| protected_ids.include?(id) }
+            return 0 if candidates.empty?
+
+            entries.where(id: candidates).update(status: 'archived', updated_at: Time.now)
           end
           private_class_method :archive_orphan_entries
         end

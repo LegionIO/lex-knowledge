@@ -25,6 +25,8 @@ module Legion
           end
 
           def add_monitor(path:, extensions: nil, label: nil, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+
             abs_path = ::File.expand_path(path)
             return { success: false, error: "Path #{abs_path} does not exist or is not a directory" } unless ::File.directory?(abs_path)
 
@@ -63,6 +65,10 @@ module Legion
 
           def monitor_status(**)
             monitors = resolve_monitors
+            return { success: true, total_monitors: 0, total_files: 0 } if monitors.empty?
+
+            return { success: false, error: :disabled, total_monitors: monitors.size, total_files: 0 } unless settings[:enabled] == true
+
             total_files = 0
             monitors.each do |monitor|
               scan = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**monitor.slice(:path, :extensions).compact)

@@ -31,7 +31,8 @@ module Legion
           },
           query:                 {
             top_k:           5,
-            neighbor_radius: 1
+            neighbor_radius: 1,
+            manifest_limit:  16
           },
           ingest:                {
             batch_size:           32,

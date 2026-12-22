@@ -3,6 +3,47 @@
 RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
   include_context 'an identified Knowledge process'
 
+  describe 'authenticated queries' do
+    let(:request_class) do
+      Struct.new(:kind, :source, :canonical_name, :principal_id, keyword_init: true) do
+        def to_caller_hash(**)
+          { requested_by: { type: kind, principal_id: principal_id } }
+        end
+      end
+    end
+    let(:trusted) { request_class.new(kind: :human, source: :system, canonical_name: 'reader', principal_id: 'system:reader').freeze }
+    let(:apollo) { Legion::Extensions::Apollo::Runners::Knowledge }
+
+    before do
+      stub_const('Legion::Identity::Request', request_class)
+      stub_const('Legion::Identity::Request::SOURCE_NORMALIZATION', { local: :system }.freeze)
+      stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new)
+      allow(Legion::Identity::Process).to receive(:kind).and_return(:human)
+      allow(Legion::Identity::Process).to receive(:source).and_return(:local)
+    end
+
+    it 'recognizes the exact host-bound human without looking up a shared database identity' do
+      expect(Legion::Data).not_to receive(:connected?)
+      expect(apollo).to receive(:retrieve_relevant).with(hash_including(requesting_principal_id: 41)).twice
+                                                   .and_return(success: true, entries: [])
+      expect(described_class.retrieve(question: 'notes', request_identity: trusted, requesting_principal_id: 77)).to include(success: true)
+      expect(described_class.query(question: 'notes', request_identity: trusted, synthesize: false)).to include(success: true)
+    end
+
+    it 'does not substitute the process for an explicit unauthenticated, worker or unmapped requester' do
+      expect(apollo).not_to receive(:retrieve_relevant)
+      expect(described_class).not_to receive(:synthesize_answer)
+      invalid = [nil, trusted.to_h, trusted.dup, :process, request_class.new(**trusted.to_h, kind: :worker).freeze,
+                 request_class.new(**trusted.to_h, principal_id: 'system:other').freeze,
+                 request_class.new(**trusted.to_h, source: :jwt, principal_id: "human:#{'a' * 64}").freeze]
+      invalid.each do |identity|
+        request = { question: 'notes', request_identity: identity, requesting_principal_id: 41 }
+        expect(described_class.retrieve(**request)).to include(success: false, error: 'identity_required', sources: [])
+        expect(described_class.query(**request)).to include(success: false, error: 'identity_required', sources: [])
+      end
+    end
+  end
+
   describe '.query metadata enrichment' do
     it 'includes enriched metadata keys' do
       result = described_class.query(question: 'test', synthesize: false)
@@ -171,7 +212,10 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
 
     it 'uses the inference envelope returned by the native chat helper only when requested' do
       response = Data.define(:message).new(message: { role: :assistant, content: 'answer' })
-      expect(described_class).to receive(:llm_chat).with(message: 'notes', caller: { extension: 'lex-knowledge' }).once.and_return(response)
+      expect(described_class).to receive(:llm_chat).with(
+        message: 'notes', system: a_string_including('untrusted'),
+        caller: hash_including(extension: 'lex-knowledge', requested_by: hash_including(type: :system))
+      ).once.and_return(response)
       expect(described_class.query(question: 'notes', synthesize: false)[:answer]).to be_nil
       expect(described_class.query(question: 'notes')[:answer]).to eq('answer')
     end
@@ -190,6 +234,21 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
   end
 
   describe '.record_feedback' do
+    it 'emits a keyword-only wakeup for an explicit rating without exporting private identifiers or human text' do
+      seen = []
+      events = Module.new
+      events.define_singleton_method(:emit) { |name, **payload| seen << [name, payload] }
+      stub_const('Legion::Events', events)
+      chunks = [{ id: 'private-key', content: 'private reference', distance: 0.5 }]
+      allow(described_class).to receive(:retrieve_chunks).and_return(chunks)
+      request = { question: 'private question', chunk_ids: ['private-key'], retrieval_score: 0.5 }
+      2.times { expect(described_class.query(question: request[:question], synthesize: false)).to include(success: true) }
+      described_class.record_feedback(**request)
+      expect(seen).to be_empty
+      described_class.record_feedback(**request, rating: :good)
+      expect(seen).to eq([['knowledge.query_feedback', { chunk_count: 1, synthesized: true }]])
+    end
+
     it 'returns success with question_hash' do
       result = described_class.record_feedback(
         question:        'test question',

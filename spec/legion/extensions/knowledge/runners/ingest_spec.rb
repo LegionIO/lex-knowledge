@@ -16,7 +16,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       File.write(file, 'One private statement.')
       Legion::Settings[:extensions][:knowledge][:manifest_directory] = state
       stub_const('Legion::Extensions::Apollo::Runners::Knowledge', apollo)
-      allow(apollo).to receive(:handle_ingest).and_return(success: true)
+      allow(apollo).to receive(:handle_ingest).and_return(success: true, entry_id: 52)
     end
 
     after do
@@ -64,11 +64,12 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'keeps retirement notices private' do
-      expect(described_class).to receive(:ingest_knowledge).with(a_string_including('Retired document'),
-                                                                 hash_including(**owner, source_channel: 'corpus_ingest')).and_return(success: true)
       described_class.ingest_corpus(path: directory)
       File.delete(file)
-      expect(described_class.ingest_corpus(path: directory)).to include(files_removed: 1)
+      expect(described_class.ingest_corpus(path: directory)).to include(success: true, files_removed: 1)
+      expect(apollo).to have_received(:handle_ingest).with(
+        hash_including(**owner, content: a_string_starting_with('Retired document'), tags: ['retired'], source_channel: 'corpus_ingest')
+      )
     end
 
     it 'checks only live private duplicates for the principal that began this scan' do
@@ -238,6 +239,9 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
       filtered = described_class.send(:filter_chunks, chunks: [chunk_a, chunk_b], filter: true)
 
       expect(filtered).to eq([chunk_a])
+      expect(described_class).to have_received(:llm_structured).with(
+        hash_including(caller: hash_including(requested_by: hash_including(type: :system)))
+      ).twice
     end
 
     it 'caches filter results by content hash' do
@@ -331,7 +335,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
 
     context 'when apollo is defined' do
       it 'counts a duplicate reported by Apollo as skipped' do
-        allow(described_class).to receive(:ingest_to_apollo).and_return(success: true, deduped: true)
+        allow(described_class).to receive(:ingest_to_apollo).and_return(success: true, entry_id: 42, deduped: true)
         expect(described_class.send(:write_chunk, chunk: chunk, embedding: embedding, owner: owner, force: false)).to eq(:skipped)
       end
 
@@ -426,7 +430,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         first = File.join(dir, 'first')
         Dir.mkdir(first)
         allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).and_call_original
-        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).with(path: first).and_raise(IOError, 'scan failed')
+        allow(Legion::Extensions::Knowledge::Helpers::Manifest).to receive(:scan).with(hash_including(path: first)).and_raise(IOError, 'scan failed')
         File.write(File.join(dir, 'note.md'), 'Text')
         result = described_class.ingest_corpus(monitors: [first, dir], dry_run: true, filter: false)
         expect(result).to include(success: false, monitors_failed: 1, monitors_processed: 2, files_scanned: 1)
@@ -527,7 +531,6 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'reports removed files when a file is deleted' do
-      allow(described_class).to receive(:ingest_knowledge).and_return(success: true)
       described_class.ingest_corpus(path: tmp_dir)
       File.delete(File.join(tmp_dir, 'b.md'))
       result = described_class.ingest_corpus(path: tmp_dir)

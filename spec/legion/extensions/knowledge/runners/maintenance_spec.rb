@@ -63,14 +63,14 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
       before do
         Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: tmp_dir)
         allow(described_class).to receive(:load_apollo_source_files)
-          .and_return(['/gone/old_file.md', File.join(tmp_dir, 'alpha.md')])
+          .and_return([File.join(tmp_dir, 'old_file.md'), File.join(tmp_dir, 'alpha.md'), '/gone/outside.md'])
       end
 
       it 'identifies files present in Apollo but absent from the manifest as orphans' do
         result = described_class.detect_orphans(path: tmp_dir)
         expect(result[:success]).to be true
         expect(result[:orphan_count]).to eq(1)
-        expect(result[:orphan_files]).to include('/gone/old_file.md')
+        expect(result[:orphan_files]).to eq([File.join(tmp_dir, 'old_file.md')])
       end
     end
   end
@@ -90,6 +90,28 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
   describe '.cleanup_orphans' do
     before { Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: tmp_dir) }
 
+    it 'does not archive an owner file that reappears after detection or belongs to a nested monitor' do
+      live = File.join(tmp_dir, 'live.md')
+      nested = File.join(tmp_dir, 'nested')
+      Dir.mkdir(nested)
+      Legion::Settings[:extensions][:knowledge][:monitors] = [tmp_dir, nested]
+      allow(described_class).to receive(:load_apollo_source_files) do
+        File.write(live, 'Returned')
+        [live, File.join(nested, 'separate.md'), File.join("#{tmp_dir}-other", 'unrelated.md')]
+      end
+      expect(described_class).not_to receive(:archive_orphan_entries)
+      expect(described_class.cleanup_orphans(path: tmp_dir, dry_run: false)).to include(success: true, archived: 0, files_cleaned: 0)
+    end
+
+    it 'rechecks the principal after detecting potential orphans' do
+      allow(described_class).to receive(:load_apollo_source_files) do
+        process_identity[:db_principal_id] = 115
+        [File.join(tmp_dir, 'old.md')]
+      end
+      expect(described_class).not_to receive(:archive_orphan_entries)
+      expect(described_class.cleanup_orphans(path: tmp_dir, dry_run: false)).to include(success: false, archived: 0, error: :scope_changed)
+    end
+
     it 'defaults to dry_run: true' do
       result = described_class.cleanup_orphans(path: tmp_dir)
       expect(result[:success]).to be true
@@ -105,7 +127,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Maintenance do
     context 'with orphans present (stubbed)' do
       before do
         allow(described_class).to receive(:load_apollo_source_files)
-          .and_return(['/stale/a.md', '/stale/b.md'])
+          .and_return([File.join(tmp_dir, 'stale-a.md'), File.join(tmp_dir, 'stale-b.md')])
       end
 
       it 'returns dry_run: true and non-zero counts when dry_run is true' do

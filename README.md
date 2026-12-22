@@ -175,6 +175,7 @@ extensions:
     query:
       top_k: 5
       neighbor_radius: 1
+      manifest_limit: 16
 ```
 
 ### Watching directories
@@ -211,13 +212,20 @@ is unset, the watcher and maintenance timers dispatch no work.
 The watcher expands `~` for the daemon user and scans subdirectories every
 300 seconds by default. A path without a filter includes Markdown, text,
 PDF and DOCX files. PDF and DOCX extraction requires the corresponding
-Legion Data extractors. Scans skip hidden entries, symbolic links and
+Legion Data extractors. Scans skip hidden entries, symbolic links, hard links and
 temporary Word owner files (`~$*.docx`).
 Use `scan_extensions` for unfiltered scans and `monitor_extensions` for
 directories registered through `add_monitor` without an explicit file list.
 A monitor’s own `extensions` list takes precedence. Each directory and
 principal has a separate checkpoint under `manifest_directory`. Scans leave
 offline directories alone.
+
+Only a complete walk can establish that a source disappeared. A denied
+subtree, replaced mount point or corrupt checkpoint leaves the previous
+revision intact. Each completed file records the accepted Apollo entry IDs,
+section and chunk coordinates, and counts for expected and deliberately
+filtered chunks. A queued publication or a similar entry that received a
+confidence adjustment cannot confirm storage of the new text.
 
 Set `extensions.knowledge.actors.watcher_operations_per_second` to a positive
 integer to space out file hashes, parsing, filter calls, duplicate checks,
@@ -271,16 +279,39 @@ Invalid limits raise `ArgumentError` before the matcher reads the document.
 
 ### Private queries and maintenance
 
+The host passes the authenticated middleware request to `query` and
+`retrieve`. A local human must match the bound process identity. A
+signed human needs one active identity mapping for that login provider
+and issuer-scoped key. Missing, ambiguous and non-human identities return
+`identity_required`. Trusted in-process jobs without a request continue
+using the process principal. A request body cannot choose a database ID.
+
 Set `expand_neighbors: true` on `retrieve` or `query` to include adjacent
-chunks from the same private document. Knowledge uses
+chunks from the same section and revision. Knowledge uses
 `Legion::Data::Model::Apollo::Entry` for these reads and for duplicate checks.
 The channel and chunk coordinates identify documents even when Apollo stores
 their content type as an observation.
 
+For newly indexed files, the owner manifest supplies each current citation
+even when two documents share one stored chunk. Queries read the original
+manifest and configured sibling manifests, up to `query.manifest_limit`
+roots per source. They never walk those directories. Old rows without
+receipt metadata retain their available source coordinates. A missing or
+superseded receipt can leave fewer than `top_k` results. This visibility
+check applies to Knowledge queries. Other Apollo clients have their own
+selection policies.
+
+Filtering and answer synthesis identify themselves as system work.
+Retrieval metrics stay in the query response. Only an explicit rating
+triggers a `knowledge.query_feedback` notification, which omits the
+question, rating details, and entry IDs.
+
 `quality_report` counts query events from `Legion::Data::Model::Apollo::AccessLog`
 for the principal’s active chunks. `cleanup_orphans` previews changes by
-default. It only archives entries in the selected directory and requires
-a readable manifest when `dry_run: false`.
+default. With `dry_run: false` it rechecks the principal, source absence,
+and current checkpoints before archiving entries in the selected directory.
+Entries still cited elsewhere remain available. Cleanup stops when it cannot
+verify all configured roots within the manifest limit.
 
 ## Dependencies
 

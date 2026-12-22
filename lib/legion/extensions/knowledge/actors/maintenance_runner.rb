@@ -29,7 +29,7 @@ module Legion
           end
 
           def enabled?(**) # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            settings[:enabled] && Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
+            settings[:enabled] == true && Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
           rescue IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.enabled')
             false

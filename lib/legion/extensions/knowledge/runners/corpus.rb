@@ -7,6 +7,7 @@ module Legion
         module Corpus
           include Legion::Extensions::Helpers::Lex
           extend Legion::Logging::Helper
+          extend Legion::Settings::Helper
 
           module_function
 
@@ -15,6 +16,8 @@ module Legion
           end
 
           def corpus_stats(path:, extensions: nil, **)
+            return { success: false, error: :disabled } unless settings[:enabled] == true
+
             return { success: false, error: 'path does not exist' } unless ::File.exist?(path)
 
             opts = { path: path }
