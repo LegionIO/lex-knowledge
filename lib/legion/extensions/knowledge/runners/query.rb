@@ -21,75 +21,108 @@ module Legion
           module_function
 
           def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=query status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            principal = principal_for(request_identity: request_identity)
-            return { success: false, error: 'identity_required', sources: [] } unless principal
+              principal = principal_for(request_identity: request_identity)
+              unless principal
+                log.warn('action=query status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required', sources: [] }
+              end
 
-            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-            resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
-            resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
+              log.debug { "action=query status=started synthesize=#{synthesize == true} neighbors=#{expand_neighbors == true}" }
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
+              resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
 
-            chunks = retrieve_chunks(
-              question,
-              resolved_k,
-              principal_id:     principal,
-              expand_neighbors: expand_neighbors,
-              neighbor_radius:  resolved_radius
-            )
+              chunks = retrieve_chunks(
+                question,
+                resolved_k,
+                principal_id:     principal,
+                expand_neighbors: expand_neighbors,
+                neighbor_radius:  resolved_radius
+              )
 
-            # The LLM plugin is optional for retrieval-only installations.
-            answer = synthesize_answer(question, chunks) if synthesize && defined?(Legion::LLM)
+              # The LLM plugin is optional for retrieval-only installations.
+              answer = synthesize_answer(question, chunks) if synthesize && defined?(Legion::LLM)
 
-            latency_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round
-
-            {
-              success:  true,
-              answer:   answer,
-              sources:  chunks.map { |c| format_source(c) },
-              metadata: build_metadata(chunks, average_score(chunks), latency_ms)
-            }
-          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.query')
-            { success: false, error: e.message }
+              latency_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round
+              response = {
+                success:  true,
+                answer:   answer,
+                sources:  chunks.map { |c| format_source(c) },
+                metadata: build_metadata(chunks, average_score(chunks), latency_ms)
+              }
+              log.info { "action=query status=completed chunks=#{chunks.size} synthesized=#{!answer.nil?} latency_ms=#{latency_ms}" }
+              response
+            rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.query.query')
+              { success: false, error: e.message }
+            end
           end
 
           def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=retrieve status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            principal = principal_for(request_identity: request_identity)
-            return { success: false, error: 'identity_required', sources: [] } unless principal
+              principal = principal_for(request_identity: request_identity)
+              unless principal
+                log.warn('action=retrieve status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required', sources: [] }
+              end
 
-            resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
-            resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
-            chunks          = retrieve_chunks(
-              question,
-              resolved_k,
-              principal_id:     principal,
-              expand_neighbors: expand_neighbors,
-              neighbor_radius:  resolved_radius
-            )
+              resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
+              resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
+              log.debug { "action=retrieve status=started neighbors=#{expand_neighbors == true}" }
+              chunks = retrieve_chunks(
+                question,
+                resolved_k,
+                principal_id:     principal,
+                expand_neighbors: expand_neighbors,
+                neighbor_radius:  resolved_radius
+              )
 
-            {
-              success:  true,
-              sources:  chunks.map { |c| format_source(c) },
-              metadata: build_metadata(chunks, average_score(chunks))
-            }
-          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve')
-            { success: false, error: e.message }
+              response = {
+                success:  true,
+                sources:  chunks.map { |c| format_source(c) },
+                metadata: build_metadata(chunks, average_score(chunks))
+              }
+              log.debug { "action=retrieve status=completed chunks=#{chunks.size}" }
+              response
+            rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve')
+              { success: false, error: e.message }
+            end
           end
 
           def record_feedback(question:, chunk_ids:, retrieval_score:, synthesized: true, rating: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
-            return { success: false, error: 'identity_required' } unless principal_for(request_identity: request_identity)
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=record_feedback status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
+              unless principal_for(request_identity: request_identity)
+                log.warn('action=record_feedback status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            question_hash = ::Digest::SHA256.hexdigest(question.to_s)[0, 16]
-            emit_feedback_event(chunk_count: Array(chunk_ids).size, synthesized: synthesized) unless rating.nil? || rating.to_s.strip.empty?
-            { success: true, question_hash: question_hash, rating: rating, retrieval_score: retrieval_score }
-          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.record_feedback')
-            { success: false, error: e.message }
+              question_hash = ::Digest::SHA256.hexdigest(question.to_s)[0, 16]
+              if rating.nil? || rating.to_s.strip.empty?
+                log.debug('action=record_feedback status=skipped reason=unrated')
+              else
+                emit_feedback_event(chunk_count: Array(chunk_ids).size, synthesized: synthesized)
+              end
+              { success: true, question_hash: question_hash, rating: rating, retrieval_score: retrieval_score }
+            rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.query.record_feedback')
+              { success: false, error: e.message }
+            end
           end
 
           def principal_for(request_identity:)
@@ -101,7 +134,10 @@ module Legion
 
           def retrieve_chunks(question, top_k, principal_id:, expand_neighbors:, neighbor_radius:)
             # Corpus inspection does not require the optional Apollo plugin.
-            return [] unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
+            unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
+              log.debug('action=apollo_retrieve status=skipped reason=unavailable')
+              return []
+            end
 
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
               requesting_principal_id: principal_id,
@@ -112,11 +148,18 @@ module Legion
               tags:                    %w[document_chunk documentchunk],
               tag_match:               :any
             )
-            chunks = result.is_a?(Hash) && result[:success] ? Array(result[:entries]) : []
+            unless result.is_a?(Hash) && result[:success]
+              log.warn('action=apollo_retrieve status=failed')
+              return []
+            end
+
+            chunks = Array(result[:entries])
+            log.debug { "action=apollo_retrieve status=completed candidates=#{chunks.size}" }
             return chunks if chunks.empty? || !Legion::Data.connected?
 
             receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id, entry_ids: chunks.filter_map { |row| row[:id] })
             chunks = resolve_sources(chunks: chunks, principal_id: principal_id, receipts: receipts)
+            log.debug { "action=resolve_sources status=completed retained=#{chunks.size}" }
             return chunks unless expand_neighbors && neighbor_radius.to_i.positive?
 
             merge_neighbor_chunks(chunks.flat_map do |chunk|
@@ -251,7 +294,9 @@ module Legion
               caller:  { extension: 'lex-knowledge', runner: 'query', operation: 'synthesize_answer',
                         requested_by: { type: :system, identity: 'legion:internal:knowledge_synthesis' } }
             )
-            result.message.fetch(:content)
+            answer = result.message.fetch(:content)
+            log.debug { "action=synthesize_answer present=#{!answer.nil?}" }
+            answer
           rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.synthesize_answer')
             nil
@@ -343,10 +388,14 @@ module Legion
           private_class_method :zero_embedding?
 
           def emit_feedback_event(chunk_count:, synthesized:)
-            return unless defined?(Legion::Events)
+            unless defined?(Legion::Events)
+              log.debug('action=record_feedback status=skipped reason=events_unavailable')
+              return
+            end
 
             # A local wakeup only. Questions, ratings and private entry IDs
             # must not propagate through wildcard event listeners.
+            log.debug { "action=record_feedback status=emitting chunks=#{chunk_count} synthesized=#{synthesized == true}" }
             Legion::Events.emit('knowledge.query_feedback', chunk_count: chunk_count, synthesized: synthesized == true)
           rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.emit_feedback_event')

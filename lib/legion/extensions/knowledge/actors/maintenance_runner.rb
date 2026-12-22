@@ -15,7 +15,13 @@ module Legion
 
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
-            super() if enabled?
+            unless enabled?
+              log.debug('action=maintenance_runner status=idle')
+              return
+            end
+
+            log.debug('action=maintenance_runner status=dispatching')
+            super()
           end
 
           def time(**)

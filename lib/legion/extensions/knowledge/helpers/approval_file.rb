@@ -33,62 +33,100 @@ module Legion
           end
 
           def records(agent_id:, scope:, purpose:, **)
-            return [] unless ::File.exist?(@directory) || ::File.symlink?(@directory)
-
-            with_directory(write: false) do
-              read_entries&.filter_map do |entry|
-                row = entry[:row]
-                row if row[:agent_id] == agent_id && row[:scope] == scope && row[:purpose] == purpose
+            with_log_context(__method__) do
+              unless ::File.exist?(@directory) || ::File.symlink?(@directory)
+                log.debug('action=approval_records status=empty')
+                return []
               end
+
+              selected = with_directory(write: false) do
+                read_entries&.filter_map do |entry|
+                  row = entry[:row]
+                  row if row[:agent_id] == agent_id && row[:scope] == scope && row[:purpose] == purpose
+                end
+              end
+              log.debug { "action=approval_records available=#{!selected.nil?} selected=#{selected&.size || 0}" }
+              selected
             end
           end
 
           def grant!(row:, owner:, **)
-            return false unless settings[:enabled] == true && digest?(value: owner) && current_record?(row: row)
+            with_log_context(__method__) do
+              unless settings[:enabled] == true && digest?(value: owner) && current_record?(row: row)
+                log.debug('action=grant_source status=denied')
+                return false
+              end
 
-            key = row.slice(*SELECTOR)
-            return false unless independent?(key: key)
+              key = row.slice(*SELECTOR)
+              unless independent?(key: key)
+                log.debug('action=grant_source status=skipped reason=configured')
+                return false
+              end
 
-            update(create: true) do |entries|
-              next if entries.any? { |entry| entry[:row].slice(*SELECTOR) == key && entry[:owner] != owner }
+              granted = update(create: true) do |entries|
+                next if entries.any? { |entry| entry[:row].slice(*SELECTOR) == key && entry[:owner] != owner }
 
-              entries.reject! { |entry| entry[:row].slice(*SELECTOR) == key }
-              entries << { owner: owner, row: row }
+                entries.reject! { |entry| entry[:row].slice(*SELECTOR) == key }
+                entries << { owner: owner, row: row }
+              end
+              log.info { "action=grant_source success=#{granted}" }
+              granted
             end
           end
 
           # Snapshot the exact managed approval to withdraw. It remains
           # withdrawable after expiry or deletion of the original document.
           def revision(agent_id:, owner:, scope:, path:, purpose:, **)
-            key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
-            return unless key
+            with_log_context(__method__) do
+              key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
+              unless key
+                log.debug('action=approval_revision status=denied')
+                return
+              end
 
-            with_directory(write: false) do
-              rows = read_entries&.select { |entry| entry[:owner] == owner && entry[:row].slice(*SELECTOR) == key }
-              rows.first[:row][:revision].freeze if rows&.one?
+              revision = with_directory(write: false) do
+                rows = read_entries&.select { |entry| entry[:owner] == owner && entry[:row].slice(*SELECTOR) == key }
+                rows.first[:row][:revision].freeze if rows&.one?
+              end
+              log.debug { "action=approval_revision selected=#{!revision.nil?}" }
+              revision
             end
           end
 
           # Compare inside the writer lock so a delayed rollback or withdrawal
           # cannot revoke another project or a newly issued replacement.
           def revoke!(agent_id:, owner:, path:, purpose:, scope: nil, revision: nil, **)
-            key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
-            return false unless key && digest?(value: revision)
-
-            update do |entries|
-              entries.reject! do |entry|
-                entry[:owner] == owner && entry[:row][:revision] == revision && entry[:row].slice(*SELECTOR) == key
+            with_log_context(__method__) do
+              key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
+              unless key && digest?(value: revision)
+                log.debug('action=revoke_source status=denied')
+                return false
               end
+
+              revoked = update do |entries|
+                entries.reject! do |entry|
+                  entry[:owner] == owner && entry[:row][:revision] == revision && entry[:row].slice(*SELECTOR) == key
+                end
+              end
+              log.info { "action=revoke_source success=#{revoked}" }
+              revoked
             end
           end
 
           # Forget only this agent's relationship generation. This is also
           # callable by a restarted erasure job after reads have been barred.
           def erase_owner!(agent_id:, owner:, **)
-            return false unless valid_scope?(agent_id: agent_id, scope: owner)
+            with_log_context(__method__) do
+              unless valid_scope?(agent_id: agent_id, scope: owner)
+                log.debug('action=erase_approvals status=denied')
+                return false
+              end
 
-            update(erasing: true) do |entries|
-              entries.reject! { |entry| entry[:owner] == owner && entry[:row][:agent_id] == agent_id }
+              erased = update(erasing: true) do |entries|
+                entries.reject! { |entry| entry[:owner] == owner && entry[:row][:agent_id] == agent_id }
+              end
+              log.info { "action=erase_approvals success=#{erased}" }
+              erased
             end
           end
 

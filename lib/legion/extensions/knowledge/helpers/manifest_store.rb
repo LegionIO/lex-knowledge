@@ -42,24 +42,33 @@ module Legion
           end
 
           def save(corpus_path:, manifest:, expected: nil, **scope)
-            path = store_path(corpus_path: corpus_path, **scope)
-            directory = ::File.dirname(path)
-            ::FileUtils.mkdir_p(directory, mode: 0o700)
-            ::File.open(directory, ::File::RDONLY | ::File::NOFOLLOW) do |folder|
-              return false unless folder.flock(::File::LOCK_EX)
-              return false if expected && expected != load(corpus_path: corpus_path, strict: true, first_scan: true, **scope)
+            with_log_context(__method__) do
+              path = store_path(corpus_path: corpus_path, **scope)
+              directory = ::File.dirname(path)
+              ::FileUtils.mkdir_p(directory, mode: 0o700)
+              status = ::File.open(directory, ::File::RDONLY | ::File::NOFOLLOW) do |folder|
+                next :lock_failed unless folder.flock(::File::LOCK_EX)
+                next :conflict if expected && expected != load(corpus_path: corpus_path, strict: true, first_scan: true, **scope)
 
-              ::Tempfile.create('.manifest-', directory, mode: ::File::NOFOLLOW) do |temporary|
-                temporary.write(json_dump(manifest.map { |e| serialize_entry(e) }))
-                temporary.fsync
-                ::File.rename(temporary.path, path)
-                folder.fsync
+                ::Tempfile.create('.manifest-', directory, mode: ::File::NOFOLLOW) do |temporary|
+                  temporary.write(json_dump(manifest.map { |e| serialize_entry(e) }))
+                  temporary.fsync
+                  ::File.rename(temporary.path, path)
+                  folder.fsync
+                end
+                :saved
               end
+              unless status == :saved
+                log.warn { "action=checkpoint status=failed reason=#{status}" }
+                return false
+              end
+
+              log.info { "action=checkpoint status=saved files=#{manifest.size}" }
+              true
+            rescue IOError, SystemCallError, EncodingError, Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: 'knowledge.manifest_store.save', corpus_path: corpus_path)
+              false
             end
-            true
-          rescue IOError, SystemCallError, EncodingError, Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.manifest_store.save', corpus_path: corpus_path)
-            false
           end
 
           def store_path(corpus_path:, principal_id: Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id], **)

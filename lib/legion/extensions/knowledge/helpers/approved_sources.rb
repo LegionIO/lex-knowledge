@@ -22,49 +22,69 @@ module Legion
             # Returns metadata for the operator's settings file. Building a
             # record does not grant access or modify any process configuration.
             def approval(agent_id:, scope:, path:, approved: false, purpose: :reference, sha256: nil, expires_at: nil, **)
-              return unless approved.equal?(true) && available? && valid_scope?(agent_id: agent_id, scope: scope)
-              return unless valid_path?(path: path, purpose: purpose.to_s) && unexpired?(expires_at: expires_at)
-              return unless sha256.nil? || digest?(value: sha256)
+              with_log_context(__method__) do
+                unless approved.equal?(true) && available? && valid_scope?(agent_id: agent_id, scope: scope)
+                  log.debug('action=prepare_approval status=denied')
+                  return
+                end
+                unless valid_path?(path: path, purpose: purpose.to_s) && unexpired?(expires_at: expires_at) && (sha256.nil? || digest?(value: sha256))
+                  log.debug('action=prepare_approval status=invalid')
+                  return
+                end
 
-              row = { agent_id: agent_id, scope: scope, path: path, purpose: purpose.to_s, approved: true, expires_at: expires_at }.compact
-              metadata = snapshot(row: row)
-              read_file(row: metadata) do |text, stat|
-                hash = Digest::SHA256.hexdigest(text)
-                next if sha256 && sha256 != hash
+                row = { agent_id: agent_id, scope: scope, path: path, purpose: purpose.to_s, approved: true, expires_at: expires_at }.compact
+                metadata = snapshot(row: row)
+                candidate = read_file(row: metadata) do |text, stat|
+                  hash = Digest::SHA256.hexdigest(text)
+                  next if sha256 && sha256 != hash
 
-                reference = grant(scope: metadata[:scope], text: text, sha256: hash)
-                next unless reference
+                  reference = grant(scope: metadata[:scope], text: text, sha256: hash)
+                  next unless reference
 
-                binding = metadata.merge(sha256: hash.freeze, document_id: reference.id, approval_id: SecureRandom.hex(32).freeze)
-                binding.merge(revision: revision_digest(row: binding, stat: stat)).freeze
+                  binding = metadata.merge(sha256: hash.freeze, document_id: reference.id, approval_id: SecureRandom.hex(32).freeze)
+                  binding.merge(revision: revision_digest(row: binding, stat: stat)).freeze
+                end
+                log.debug { "action=prepare_approval status=#{candidate ? :ready : :unavailable}" }
+                candidate
               end
             end
 
             # Resolve just the selected revisions before the caller enters
             # its transaction. Never cache document contents across decisions.
             def current(agent_id:, scope:, purpose: :reference, **)
-              selector = { agent_id: agent_id, scope: scope, purpose: purpose.to_s }
-              rows = bindings(**selector)
-              return [].freeze if rows.empty?
-
-              sources = rows.filter_map do |row|
-                read_file(row: row) do |text, stat|
-                  next unless valid_revision?(row: row, stat: stat)
-
-                  reference = grant(scope: row[:scope], text: text, sha256: row[:sha256])
-                  [reference, row[:revision]] if reference && reference.id == row[:document_id]
+              with_log_context(__method__) do
+                selector = { agent_id: agent_id, scope: scope, purpose: purpose.to_s }
+                rows = bindings(**selector)
+                if rows.empty?
+                  log.debug('action=approved_sources status=empty')
+                  return [].freeze
                 end
+
+                sources = rows.filter_map do |row|
+                  read_file(row: row) do |text, stat|
+                    next unless valid_revision?(row: row, stat: stat)
+
+                    reference = grant(scope: row[:scope], text: text, sha256: row[:sha256])
+                    [reference, row[:revision]] if reference && reference.id == row[:document_id]
+                  end
+                end
+                active = current_revisions(**selector)
+                current = sources.filter_map { |source, revision| source if active[source.id] == revision }.uniq(&:id).freeze
+                log.debug { "action=approved_sources selected=#{rows.size} current=#{current.size}" }
+                current
               end
-              active = current_revisions(**selector)
-              sources.filter_map { |source, revision| source if active[source.id] == revision }.uniq(&:id).freeze
             end
 
             # Check operator metadata again at commit without opening source
             # documents or enumerating directories. Reapproval rotates the token.
             def current_revisions(agent_id:, scope:, purpose: :reference, **)
-              bindings(agent_id: agent_id, scope: scope, purpose: purpose.to_s).each_with_object({}) do |row, revisions|
-                revisions[row[:document_id]] ||= row[:revision] if current_record?(row: row)
-              end.freeze
+              with_log_context(__method__) do
+                active = bindings(agent_id: agent_id, scope: scope, purpose: purpose.to_s).each_with_object({}) do |row, revisions|
+                  revisions[row[:document_id]] ||= row[:revision] if current_record?(row: row)
+                end.freeze
+                log.debug { "action=current_revisions current=#{active.size}" }
+                active
+              end
             end
 
             def current_ids(agent_id:, scope:, purpose: :reference, **)

@@ -16,6 +16,7 @@ module Legion
             results = []
             suffixes = extensions.map { |extension| ".#{extension.to_s.strip.delete_prefix('.').downcase}" }
             walk(path, suffixes, results, strict: !expected_root.nil?, &)
+            log.debug { "action=walk_corpus files=#{results.size} strict=#{!expected_root.nil?}" }
             return results unless expected_root
 
             raise IOError, 'corpus root changed during scan' unless expected_root == root_key(path: path)

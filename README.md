@@ -16,6 +16,21 @@ This gem implements Phase A of the knowledge pipeline:
 
 Knowledge uses `Legion::Data::Extract` for Word and PDF files. It installs the `docx` reader for Word files. PDF extraction requires the optional `pdf-reader` gem.
 
+## Reading Knowledge logs
+
+Knowledge uses the host's tagged logger and preserves the caller's log context.
+At the info level, a corpus run reports the file and chunk totals for each root.
+A successful preview reports planned chunks. A saved checkpoint means the
+manifest replacement and directory sync finished. A run can save completed
+files and still report an incomplete scan when another file failed.
+
+Enable debug logging to follow extraction, filtering, deduplication, embedding,
+Apollo acknowledgments and receipt checks. Direct GAIA lookups report how many
+approved revisions and passages remained available. The progress messages use
+operation names, decisions and counts without printing the source text, paths,
+queries or identities. Existing exception reports use the framework's
+`handle_exception` mechanism.
+
 ## Usage
 
 Run these examples after the LegionIO host has loaded its extension helpers

@@ -90,16 +90,24 @@ module Legion
             end
 
             def identity_models_ready?(**)
-              return false unless Legion::Data.connected?
+              unless Legion::Data.connected?
+                log.debug('action=resolve_principal status=skipped reason=data_offline')
+                return false
+              end
 
               # The model registry can outlive a connection. A later setup
               # may disable autoload or leave models bound to the old database.
               loaded = Legion::Data::Models.loaded_models
-              return false unless loaded && IDENTITY_MODELS.all? { |name| loaded.include?(name) }
+              unless loaded && IDENTITY_MODELS.all? { |name| loaded.include?(name) }
+                log.debug('action=resolve_principal status=skipped reason=models_unloaded')
+                return false
+              end
 
               connection = data_connection
               models = [Legion::Data::Model::Identity::Provider, Legion::Data::Model::Identity::Identity, Legion::Data::Model::Identity::Principal]
-              models.all? { |model| model.db.equal?(connection) }
+              ready = models.all? { |model| model.db.equal?(connection) }
+              log.debug('action=resolve_principal status=skipped reason=stale_binding') unless ready
+              ready
             end
 
             def mapped_principal(provider:, key:)

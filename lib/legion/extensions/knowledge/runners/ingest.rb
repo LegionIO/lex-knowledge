@@ -22,23 +22,33 @@ module Legion
           module_function
 
           def scan_corpus(path:, extensions: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=scan_corpus status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
-            return { success: false, error: 'identity_required' } unless authorized
+              authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
+              unless authorized
+                log.warn('action=scan_corpus status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            opts = { path: path }
-            opts[:extensions] = extensions if extensions
+              opts = { path: path }
+              opts[:extensions] = extensions if extensions
 
-            entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**opts)
+              log.debug('action=scan_corpus status=started')
+              entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**opts)
+              log.info { "action=scan_corpus status=completed files=#{entries.size}" }
 
-            {
-              success:     true,
-              path:        path,
-              file_count:  entries.size,
-              total_bytes: entries.sum { |e| e[:size] },
-              files:       entries.map { |e| e[:path] }
-            }
+              {
+                success:     true,
+                path:        path,
+                file_count:  entries.size,
+                total_bytes: entries.sum { |e| e[:size] },
+                files:       entries.map { |e| e[:path] }
+              }
+            end
           end
 
           FILTER_SCHEMA = {
@@ -52,66 +62,80 @@ module Legion
           }.freeze
 
           def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, request_identity: PROCESS_CALL, **)
-            monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors(request_identity: request_identity)
-            return ingest_monitors(monitors: [], owner: {}) if request_identity.equal?(PROCESS_CALL) && !path && monitors.empty?
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              log.debug { "action=ingest_corpus status=started scheduled=#{scheduled == true} preview=#{dry_run == true} force=#{force == true}" }
+              monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors(request_identity: request_identity)
+              return ingest_monitors(monitors: [], owner: {}) if request_identity.equal?(PROCESS_CALL) && !path && monitors.empty?
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: !dry_run)
-            return { success: false, error: 'identity_required' } unless owner
+              unless settings[:enabled] == true
+                log.debug('action=ingest_corpus status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            return ingest_corpus_path(path: ::File.expand_path(path), owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: !dry_run)
+              unless owner
+                log.warn('action=ingest_corpus status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            if scheduled
-              actors = settings[:actors]
-              raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
+              return ingest_corpus_path(path: ::File.expand_path(path), owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
 
-              rate = actors[:watcher_operations_per_second]
-              raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
+              if scheduled
+                actors = settings[:actors]
+                raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
 
-              watch = { rate: rate }
+                rate = actors[:watcher_operations_per_second]
+                raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
+
+                watch = { rate: rate }
+              end
+              ingest_monitors(monitors: monitors, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
             end
-            ingest_monitors(monitors: monitors, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
           end
 
           def ingest_corpus_path(path:, owner:, dry_run: false, force: false, filter: true, watch: nil, **scan_options)
             root_key = Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: path)
             manifest = { corpus_path: path, principal_id: owner[:identity_principal_id] }
             previous = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(**manifest, strict: true, first_scan: true)
-            return { success: false, error: :root_changed } if previous.any? { |row| row[:root_key] && row[:root_key] != root_key }
+            log.debug { "action=checkpoint status=loaded files=#{previous.size}" }
+            if previous.any? { |row| row[:root_key] && row[:root_key] != root_key }
+              log.warn('action=ingest_corpus_path status=skipped reason=root_changed')
+              return { success: false, error: :root_changed }
+            end
 
             current = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, expected_root: root_key, **scan_options) do |operation|
               proceed = operation == :hash ? wait_for_io(watch: watch) : !stopping?(watch: watch)
-              return { success: false, error: :stopping } unless proceed
+              unless proceed
+                log.info('action=scan_corpus status=stopped')
+                return { success: false, error: :stopping }
+              end
             end
             delta = Legion::Extensions::Knowledge::Helpers::Manifest.diff(current: current, previous: force ? [] : previous)
             completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path)
-            result = { success: true, files_scanned: current.size, files_added: delta[:added].size, files_changed: delta[:changed].size,
-                       files_removed: delta[:removed].size, files_failed: 0, chunks_created: 0, chunks_skipped: 0, chunks_updated: 0, chunks_failed: 0 }
+            result = process_documents(current: current, delta: delta, completed: completed, owner: owner, root: path,
+                                       dry_run: dry_run, force: force, filter: filter, watch: watch)
 
-            # A manifest is a receipt for completed files. Keep the old digest
-            # when processing a changed file fails, so a later tick retries it.
-            pending = (delta[:added] + delta[:changed]).to_set
-            stop_reasons = %i[stopping storage_unavailable]
-            current.each do |entry|
-              next unless pending.include?(entry[:path])
-
-              unless wait_for_io(watch: watch)
-                result[:success] = false
-                result[:error] = :stopping
-                break
+            if dry_run
+              log.info do
+                "action=ingest_corpus status=preview success=#{result[:success]} scanned=#{current.size} " \
+                  "chunks_planned=#{result[:chunks_created]} failed=#{result[:files_failed]}"
               end
-
-              file = process_file(file_path: entry[:path], owner: owner, root: path, entry: entry,
-                                  dry_run: dry_run, force: force, filter: filter, watch: watch)
-              record_file!(result: result, completed: completed, entry: entry, file: file)
-              break if stop_reasons.include?(file[:error])
+              return result
             end
 
-            return result if dry_run
+            unless root_key == Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: path)
+              log.warn('action=checkpoint status=skipped reason=root_changed')
+              return result.merge(success: false, error: :root_changed)
+            end
 
-            return result.merge(success: false, error: :root_changed) unless root_key == Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: path)
-
-            finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous, manifest: manifest, owner: owner, watch: watch)
+            outcome = finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous,
+                                    manifest: manifest, owner: owner, watch: watch)
+            log.info do
+              "action=ingest_corpus status=#{outcome[:success] ? :completed : :incomplete} scanned=#{outcome[:files_scanned]} " \
+                "files_failed=#{outcome[:files_failed]} created=#{outcome[:chunks_created]} updated=#{outcome[:chunks_updated]} " \
+                "skipped=#{outcome[:chunks_skipped]} chunks_failed=#{outcome[:chunks_failed]}"
+            end
+            outcome
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'knowledge.ingest.manifest')
             { success: false, error: :invalid_manifest }
@@ -120,6 +144,37 @@ module Legion
             { success: false, error: e.message }
           end
           private_class_method :ingest_corpus_path
+
+          def process_documents(current:, delta:, completed:, **options)
+            result = { success: true, files_scanned: current.size, files_added: delta[:added].size, files_changed: delta[:changed].size,
+                       files_removed: delta[:removed].size, files_failed: 0, chunks_created: 0, chunks_skipped: 0, chunks_updated: 0, chunks_failed: 0 }
+
+            log.debug do
+              "action=scan_corpus status=compared scanned=#{current.size} added=#{delta[:added].size} " \
+                "changed=#{delta[:changed].size} removed=#{delta[:removed].size}"
+            end
+
+            # A manifest is a receipt for completed files. Keep the old digest
+            # when processing a changed file fails, so a later tick retries it.
+            pending = (delta[:added] + delta[:changed]).to_set
+            stop_reasons = %i[stopping storage_unavailable]
+            current.each do |entry|
+              next unless pending.include?(entry[:path])
+
+              unless wait_for_io(watch: options[:watch])
+                log.info('action=ingest_corpus status=stopped stage=documents')
+                result[:success] = false
+                result[:error] = :stopping
+                break
+              end
+
+              file = process_file(file_path: entry[:path], entry: entry, **options)
+              record_file!(result: result, completed: completed, entry: entry, file: file)
+              break if stop_reasons.include?(file[:error])
+            end
+            result
+          end
+          private_class_method :process_documents
 
           def verified_checkpoints(previous:, current:, delta:, root:)
             completed = previous.to_h { |entry| [entry[:path], entry] }
@@ -159,7 +214,9 @@ module Legion
 
               if retire_file(file_path: file_path, owner: owner, watch: watch, root: manifest[:corpus_path], root_key: completed.fetch(file_path)[:root_key])
                 completed.delete(file_path)
+                log.debug('action=retire_document status=confirmed')
               else
+                log.warn('action=retire_document status=unconfirmed')
                 result[:success] = false
                 result[:error] = :retirement_failed
                 result[:files_failed] += 1
@@ -169,9 +226,13 @@ module Legion
               result[:success] = false
               result[:error] = :stopping
             end
-            return result if completed.values == previous
+            if completed.values == previous
+              log.debug { "action=checkpoint status=unchanged files=#{completed.size}" }
+              return result
+            end
 
             saved = Legion::Extensions::Knowledge::Helpers::ManifestStore.save(**manifest, manifest: completed.values, expected: previous)
+            log.warn('action=ingest_corpus status=failed reason=manifest_write_failed') unless saved
             saved ? result : result.merge(success: false, error: :manifest_write_failed)
           end
           private_class_method :finalize_scan
@@ -208,11 +269,17 @@ module Legion
             total = { success: true, monitors_processed: 0, monitors_failed: 0, files_scanned: 0, files_added: 0, files_changed: 0,
                       files_removed: 0, files_failed: 0, chunks_created: 0, chunks_skipped: 0, chunks_updated: 0, chunks_failed: 0 }
             monitors.each do |monitor|
-              return total.merge(success: false, error: :stopping) if stopping?
+              if stopping?
+                log.info { "action=ingest_monitors status=stopped processed=#{total[:monitors_processed]}" }
+                return total.merge(success: false, error: :stopping)
+              end
 
               monitor = { path: monitor } if monitor.is_a?(String)
               path = monitor_path(monitor: monitor)
-              next unless path
+              unless path
+                log.debug('action=ingest_monitor status=skipped reason=unavailable')
+                next
+              end
 
               watch[:monitor] = monitor.merge(path: path) if watch
               result = ingest_corpus_path(
@@ -228,6 +295,10 @@ module Legion
               total[:error] = result[:error]
               break if result[:error] == :storage_unavailable
             end
+            log.debug do
+              "action=ingest_monitors status=#{total[:success] ? :completed : :incomplete} " \
+                "processed=#{total[:monitors_processed]} failed=#{total[:monitors_failed]}"
+            end
             total
           end
           private_class_method :ingest_monitors
@@ -242,38 +313,71 @@ module Legion
           private_class_method :monitor_path
 
           def ingest_content(content:, source_type: :text, metadata: {}, request_identity: PROCESS_CALL, **)
-            return { success: false, status: :failed, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=ingest_content status=skipped reason=disabled')
+                return { success: false, status: :failed, error: :disabled }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
-            return { success: false, status: :failed, error: 'identity_required' } unless owner&.key?(:identity_principal_id)
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
+              unless owner&.key?(:identity_principal_id)
+                log.warn('action=ingest_content status=skipped reason=identity_required')
+                return { success: false, status: :failed, error: 'identity_required' }
+              end
 
-            location = "content://#{source_type}/#{SecureRandom.uuid}"
-            info = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source(
-              principal_id: owner[:identity_principal_id], file: location, digest: ::Digest::SHA256.hexdigest(content),
-              format: source_type.to_s, origin: 'inline'
-            )
-            info[:labels] = metadata[:tags].grep(String).uniq if metadata.is_a?(Hash) && metadata[:tags].is_a?(Array)
-            section = { content: content, heading: source_type.to_s, section_path: [source_type.to_s], source_file: location, source_info: info }
-            result = process_sections(sections: [section], owner: owner, dry_run: false, filter: true, force: false)
-            { success: result[:error].nil?, status: result[:error] ? :failed : :ingested, error: result[:error], chunks: result[:created],
-              source_type: source_type, metadata: metadata }.compact
+              log.debug('action=ingest_content status=started')
+              location = "content://#{source_type}/#{SecureRandom.uuid}"
+              info = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source(
+                principal_id: owner[:identity_principal_id], file: location, digest: ::Digest::SHA256.hexdigest(content),
+                format: source_type.to_s, origin: 'inline'
+              )
+              info[:labels] = metadata[:tags].grep(String).uniq if metadata.is_a?(Hash) && metadata[:tags].is_a?(Array)
+              section = { content: content, heading: source_type.to_s, section_path: [source_type.to_s], source_file: location, source_info: info }
+              result = process_sections(sections: [section], owner: owner, dry_run: false, filter: true, force: false)
+              if result[:error]
+                log.warn { "action=ingest_content status=failed reason=#{result[:error]} failed=#{result[:failed]}" }
+              else
+                log.info { "action=ingest_content status=ingested created=#{result[:created]} skipped=#{result[:skipped]}" }
+              end
+              { success: result[:error].nil?, status: result[:error] ? :failed : :ingested, error: result[:error], chunks: result[:created],
+                source_type: source_type, metadata: metadata }.compact
+            end
           end
 
           def ingest_file(file_path:, force: false, filter: true, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=ingest_file status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
-            return { success: false, error: 'identity_required' } unless owner
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
+              unless owner
+                log.warn('action=ingest_file status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            file = process_file(file_path: file_path, owner: owner, dry_run: false, force: force, filter: filter)
-            { success: file[:error].nil?, error: file[:error], file: file_path, chunks_created: file[:created],
-              chunks_skipped: file[:skipped], chunks_updated: file[:updated], chunks_failed: file[:failed] }.compact
+              file = process_file(file_path: file_path, owner: owner, dry_run: false, force: force, filter: filter)
+              log.info do
+                "action=ingest_file status=#{file[:error] ? :failed : :completed} " \
+                  "created=#{file[:created]} updated=#{file[:updated]} skipped=#{file[:skipped]} failed=#{file[:failed]}"
+              end
+              { success: file[:error].nil?, error: file[:error], file: file_path, chunks_created: file[:created],
+                chunks_skipped: file[:skipped], chunks_updated: file[:updated], chunks_failed: file[:failed] }.compact
+            end
           end
 
-          def process_file(file_path:, owner:, root: nil, entry: nil, **)
+          def process_file(file_path:, owner:, root: nil, entry: nil, **opts)
+            log.debug('action=document status=started')
             sections = Legion::Extensions::Knowledge::Helpers::Parser.parse(file_path: file_path)
-            return { created: 0, skipped: 0, updated: 0, failed: 0, error: :extraction_failed } if sections.any? { |section| section[:error] }
-            return { created: 0, skipped: 0, updated: 0, failed: 0, error: :source_changed } if entry && !current_file?(entry: entry)
+            if sections.any? { |section| section[:error] }
+              log.warn('action=document status=failed reason=extraction_failed')
+              return { created: 0, skipped: 0, updated: 0, failed: 0, error: :extraction_failed }
+            end
+            if entry && !current_file?(entry: entry)
+              log.warn('action=document status=failed reason=source_changed stage=extraction')
+              return { created: 0, skipped: 0, updated: 0, failed: 0, error: :source_changed }
+            end
 
             digest = entry ? entry[:sha256] : ::Digest::SHA256.hexdigest(json_dump(sections))
             info = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source(
@@ -281,10 +385,21 @@ module Legion
               format: ::File.extname(file_path).downcase.delete_prefix('.')
             )
             sections = sections.map { |section| section.merge(source_info: info) }
-            result = process_sections(sections: sections, owner: owner, record: !entry.nil?, **)
-            return result unless entry && !result[:error] && !current_file?(entry: entry)
+            result = process_sections(sections: sections, owner: owner, record: !entry.nil?, **opts)
+            if entry && !result[:error] && !current_file?(entry: entry)
+              log.warn('action=document status=failed reason=source_changed stage=processed')
+              return result.merge(error: :source_changed)
+            end
 
-            result.merge(error: :source_changed)
+            if result[:error]
+              log.warn { "action=document status=failed reason=#{result[:error]} failed=#{result[:failed]}" }
+            else
+              log.debug do
+                "action=document status=#{opts[:dry_run] ? :preview : :processed} created=#{result[:created]} " \
+                  "skipped=#{result[:skipped]} updated=#{result[:updated]}"
+              end
+            end
+            result
           end
           private_class_method :process_file
 
@@ -307,12 +422,14 @@ module Legion
             unique = chunks.uniq { |chunk| chunk[:content_hash] }
             receipts = {} if record
             total[:skipped] = chunks.size - unique.size
+            log.debug { "action=deduplicate_document chunks=#{chunks.size} distinct=#{unique.size}" }
             unique.each_slice(size) do |batch|
               return total.merge(error: :stopping) if stopping?(watch: watch)
 
               selected = filter_chunks(chunks: batch, filter: filter, watch: watch)
               return total.merge(error: :stopping) if stopping?(watch: watch)
 
+              log.debug { "action=filter_batch candidates=#{batch.size} selected=#{selected.size}" }
               total[:skipped] += batch.size - selected.size
               (batch - selected).each { |chunk| receipts[chunk[:content_hash]] = nil } if receipts
               next if selected.empty?
@@ -334,7 +451,12 @@ module Legion
             return total unless receipts && !total[:error]
 
             total[:receipt] = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.checkpoint(chunks: chunks, receipts: receipts)
-            total[:error] = :unconfirmed_write unless total[:receipt]
+            if total[:receipt]
+              log.debug { "action=document_receipt status=ready expected=#{chunks.size} filtered=#{total[:receipt][:filtered]}" }
+            else
+              log.warn('action=document_receipt status=failed reason=unconfirmed_write')
+              total[:error] = :unconfirmed_write
+            end
             total
           end
           private_class_method :attach_receipt
@@ -343,11 +465,13 @@ module Legion
             return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
             pending = force ? chunks : missing_chunks(chunks: chunks, principal_id: owner[:identity_principal_id], receipts: receipts)
+            log.debug { "action=deduplicate_batch candidates=#{chunks.size} pending=#{pending.size}" }
             total[:skipped] += chunks.size - pending.size
             return if pending.empty?
             return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
             embeddings = batch_embed_chunks(chunks: pending) { wait_for_io(watch: watch) }
+            log.debug { "action=embed_batch requested=#{pending.size} available=#{embeddings.count { |_, vector| vector }}" }
             pending.each_with_index do |chunk, index|
               return total.merge!(error: :stopping) if stopping?(watch: watch)
 
@@ -431,7 +555,10 @@ module Legion
 
           def batch_embed_chunks(chunks:, **, &)
             # Both LLM and Apollo are optional plugins in standalone Knowledge.
-            return {} unless defined?(Legion::LLM) && defined?(Legion::Extensions::Apollo::Runners::Knowledge)
+            unless defined?(Legion::LLM) && defined?(Legion::Extensions::Apollo::Runners::Knowledge)
+              log.warn('action=embed_batch status=skipped reason=provider_unavailable')
+              return {}
+            end
 
             dimensions = settings[:ingest][:embedding_dimensions]
             raise ArgumentError, 'ingest.embedding_dimensions must be a positive integer' unless dimensions.is_a?(Integer) && dimensions.positive?
@@ -503,9 +630,10 @@ module Legion
           def write_chunk(chunk:, embedding:, owner:, force:, receipts: nil, **)
             result = ingest_to_apollo(chunk: chunk, embedding: embedding, owner: owner)
             unless persisted?(result: result)
-              log.warn('[knowledge][ingest] Apollo did not confirm persistence')
+              log.warn('action=apollo_write status=failed Apollo did not confirm persistence')
               return :failed
             end
+            log.debug { "action=apollo_write status=confirmed deduped=#{result[:deduped] == true}" }
             receipts[chunk[:content_hash]] = result[:entry_id] if receipts
             return :skipped if result[:deduped]
 
@@ -524,7 +652,10 @@ module Legion
           private_class_method :persisted?
 
           def ingest_to_apollo(chunk:, embedding:, owner:, **)
-            return { success: false, error: 'identity_required' } if owner.empty?
+            if owner.empty?
+              log.warn('action=ingest_to_apollo status=skipped reason=identity_required')
+              return { success: false, error: 'identity_required' }
+            end
 
             context = {
               source_file:  chunk[:source_file],

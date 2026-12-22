@@ -32,6 +32,7 @@ module Legion
               section = section.merge(section_index: index)
               chunks.concat(split_section(section: section, max_chars: max_chars, overlap_chars: overlap_chars, chars_per_token: chars_per_token))
             end
+            log.debug { "action=chunk_sections sections=#{sections.size} chunks=#{chunks.size}" }
             chunks
           end
 

@@ -16,98 +16,168 @@ module Legion
           module_function
 
           def detect_orphans(path:, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=detect_orphans status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
-            return { success: false, error: 'identity_required' } unless owner
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
+              unless owner
+                log.warn('action=detect_orphans status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            orphan_report(path: path, principal_id: owner[:identity_principal_id])
-          rescue IOError, SystemCallError, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.detect_orphans', path: path)
-            { success: false, error: e.message }
+              report = orphan_report(path: path, principal_id: owner[:identity_principal_id])
+              log.debug { "action=detect_orphans status=completed orphans=#{report[:orphan_count]} tracked=#{report[:total_manifest_files]}" }
+              report
+            rescue IOError, SystemCallError, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.detect_orphans', path: path)
+              { success: false, error: e.message }
+            end
           end
 
           def cleanup_orphans(path:, dry_run: true, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
-            return { success: false, error: :invalid_dry_run } unless dry_run.equal?(true) || dry_run.equal?(false)
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=cleanup_orphans status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
+              unless dry_run.equal?(true) || dry_run.equal?(false)
+                log.warn('action=cleanup_orphans status=skipped reason=invalid_dry_run')
+                return { success: false, error: :invalid_dry_run }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
-            return { success: false, error: 'identity_required' } unless owner
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity, require_principal: true)
+              unless owner
+                log.warn('action=cleanup_orphans status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            principal_id = owner[:identity_principal_id]
-            detection = orphan_report(path: path, principal_id: principal_id, strict: !dry_run)
-            return detection.merge(archived: 0, files_cleaned: 0, dry_run: dry_run) if detection[:orphan_count].zero?
-            return detection.merge(archived: detection[:orphan_count], files_cleaned: detection[:orphan_files].size, dry_run: true) if dry_run
+              principal_id = owner[:identity_principal_id]
+              detection = orphan_report(path: path, principal_id: principal_id, strict: !dry_run)
+              log.debug { "action=cleanup_orphans candidates=#{detection[:orphan_count]} preview=#{dry_run}" }
+              return detection.merge(archived: 0, files_cleaned: 0, dry_run: dry_run) if detection[:orphan_count].zero?
+              return detection.merge(archived: detection[:orphan_count], files_cleaned: detection[:orphan_files].size, dry_run: true) if dry_run
 
-            files = confirmed_orphans(path: path, principal_id: principal_id, candidates: detection[:orphan_files])
-            return { success: false, archived: 0, error: :scope_changed } unless files
+              files = confirmed_orphans(path: path, principal_id: principal_id, candidates: detection[:orphan_files])
+              unless files
+                log.warn('action=cleanup_orphans status=skipped reason=scope_changed')
+                return { success: false, archived: 0, error: :scope_changed }
+              end
 
-            return { success: true, archived: 0, files_cleaned: 0, dry_run: false } if files.empty?
+              if files.empty?
+                log.debug('action=cleanup_orphans status=skipped reason=none_confirmed')
+                return { success: true, archived: 0, files_cleaned: 0, dry_run: false }
+              end
 
-            receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
-            protected_ids = receipts.retained_ids(root: ::File.expand_path(path))
-            return { success: false, archived: 0, error: :incomplete_manifest } unless protected_ids
-
-            archived = archive_orphan_entries(files: files, principal_id: principal_id, protected_ids: protected_ids)
-            { success: true, archived: archived, files_cleaned: archived.positive? ? files.size : 0, dry_run: false }
-          rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.manifest')
-            { success: false, error: :invalid_manifest }
-          rescue IOError, SystemCallError, EncodingError, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.cleanup_orphans', path: path)
-            { success: false, error: e.message }
+              archive_orphans(path: path, principal_id: principal_id, files: files)
+            rescue Legion::JSON::ParseError => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.manifest')
+              { success: false, error: :invalid_manifest }
+            rescue IOError, SystemCallError, EncodingError, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.cleanup_orphans', path: path)
+              { success: false, error: e.message }
+            end
           end
 
+          def archive_orphans(path:, principal_id:, files:, **)
+            receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
+            protected_ids = receipts.retained_ids(root: ::File.expand_path(path))
+            unless protected_ids
+              log.warn('action=cleanup_orphans status=skipped reason=incomplete_manifest')
+              return { success: false, archived: 0, error: :incomplete_manifest }
+            end
+
+            archived = archive_orphan_entries(files: files, principal_id: principal_id, protected_ids: protected_ids)
+            log.info { "action=cleanup_orphans status=completed archived=#{archived} protected=#{protected_ids.size}" }
+            { success: true, archived: archived, files_cleaned: archived.positive? ? files.size : 0, dry_run: false }
+          end
+          private_class_method :archive_orphans
+
           def reindex(path:, request_identity: PROCESS_CALL, **)
-            # Let the scan commit checkpoints only after each file succeeds.
-            Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: path, force: true, request_identity: request_identity)
-          rescue IOError, SystemCallError, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.reindex', path: path)
-            { success: false, error: e.message }
+            with_log_context(__method__) do
+              # Let the scan commit checkpoints only after each file succeeds.
+              log.debug('action=reindex status=started')
+              outcome = Legion::Extensions::Knowledge::Runners::Ingest.ingest_corpus(path: path, force: true, request_identity: request_identity)
+              log.info { "action=reindex success=#{outcome[:success]}" }
+              outcome
+            rescue IOError, SystemCallError, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.reindex', path: path)
+              { success: false, error: e.message }
+            end
           end
 
           def health(path: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=health status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
-            return { success: false, error: 'identity_required' } unless owner
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
+              unless owner
+                log.warn('action=health status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            resolved = path.nil? ? settings[:corpus_path] : path
-            return { success: false, error: 'corpus_path is required' } if resolved.nil? || resolved.to_s.empty?
+              resolved = path.nil? ? settings[:corpus_path] : path
+              if resolved.nil? || resolved.to_s.empty?
+                log.warn('action=health status=skipped reason=path_required')
+                return { success: false, error: 'corpus_path is required' }
+              end
 
-            resolved = ::File.expand_path(resolved)
-            principal_id = owner[:identity_principal_id]
-            scan_entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: resolved)
-            store_path = Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: resolved, principal_id: principal_id)
-            manifest_file = ::File.exist?(store_path)
-            last_ingest   = manifest_file ? ::File.mtime(store_path).iso8601 : nil
+              resolved = ::File.expand_path(resolved)
+              principal_id = owner[:identity_principal_id]
+              scan_entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: resolved)
+              store_path = Legion::Extensions::Knowledge::Helpers::ManifestStore.store_path(corpus_path: resolved, principal_id: principal_id)
+              manifest_file = ::File.exist?(store_path)
+              last_ingest   = manifest_file ? ::File.mtime(store_path).iso8601 : nil
 
-            rows = corpus_activity(path: resolved, principal_id: principal_id)
-            sources = rows.map { |row| row[:source_file] }.uniq
-            manifest_paths = load_manifest_files(path: resolved, principal_id: principal_id)
-            {
-              success: true,
-              local:   build_local_stats(resolved, scan_entries, manifest_file, last_ingest),
-              apollo:  apollo_stats_from_rows(rows: rows, files: sources.size),
-              sync:    { orphan_count: (sources - manifest_paths).size, missing_count: (scan_entries.map { |e| e[:path] } - sources).size }
-            }
-          rescue IOError, SystemCallError, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.health', path: path)
-            { success: false, error: e.message }
+              rows = corpus_activity(path: resolved, principal_id: principal_id)
+              sources = rows.map { |row| row[:source_file] }.uniq
+              manifest_paths = load_manifest_files(path: resolved, principal_id: principal_id)
+              log.debug { "action=health files=#{scan_entries.size} tracked=#{manifest_paths.size} indexed=#{sources.size} chunks=#{rows.size}" }
+              {
+                success: true,
+                local:   build_local_stats(resolved, scan_entries, manifest_file, last_ingest),
+                apollo:  apollo_stats_from_rows(rows: rows, files: sources.size),
+                sync:    { orphan_count: (sources - manifest_paths).size, missing_count: (scan_entries.map { |e| e[:path] } - sources).size }
+              }
+            rescue IOError, SystemCallError, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.health', path: path)
+              { success: false, error: e.message }
+            end
           end
 
           def quality_report(limit: nil, request_identity: PROCESS_CALL, **)
-            return { success: false, error: :disabled } unless settings[:enabled] == true
+            with_log_context(__method__) do
+              unless settings[:enabled] == true
+                log.debug('action=quality_report status=skipped reason=disabled')
+                return { success: false, error: :disabled }
+              end
 
-            owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
-            return { success: false, error: 'identity_required' } unless owner
+              owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.content_owner(request_identity: request_identity)
+              unless owner
+                log.warn('action=quality_report status=skipped reason=identity_required')
+                return { success: false, error: 'identity_required' }
+              end
 
-            principal_id = owner[:identity_principal_id]
-            unless principal_id && Legion::Data.connected?
-              return { success: true, hot_chunks: [], cold_chunks: [], low_confidence: [], poor_retrieval: [],
-                       summary: { total_queries: 0, avg_retrieval_score: nil, chunks_never_accessed: 0, chunks_below_threshold: 0 } }
+              principal_id = owner[:identity_principal_id]
+              unless principal_id && Legion::Data.connected?
+                log.debug('action=quality_report status=skipped reason=storage_unavailable')
+                return { success: true, hot_chunks: [], cold_chunks: [], low_confidence: [], poor_retrieval: [],
+                         summary: { total_queries: 0, avg_retrieval_score: nil, chunks_never_accessed: 0, chunks_below_threshold: 0 } }
+              end
+
+              quality_for_principal(principal_id: principal_id, limit: limit)
+            rescue IOError, SystemCallError, Sequel::Error => e
+              handle_exception(e, level: :warn, operation: 'knowledge.maintenance.quality_report')
+              { success: false, error: e.message }
             end
+          end
 
+          def quality_for_principal(principal_id:, limit:, **)
             limit = settings[:maintenance][:quality_report_limit] if limit.nil?
             threshold = settings[:maintenance][:stale_threshold]
             cutoff = Time.now - (settings[:maintenance][:cold_chunk_days] * 86_400)
@@ -125,6 +195,7 @@ module Legion
             # Apollo records the queried entry even when the log has no caller ID.
             queries = Legion::Data::Model::Apollo::AccessLog.where(action: 'query', entry_id: chunks.select(:id)).count
 
+            log.debug { "action=quality_report hot=#{hot.size} cold=#{cold.size} low_confidence=#{low.size} queries=#{queries}" }
             {
               success:        true,
               hot_chunks:     hot,
@@ -134,10 +205,8 @@ module Legion
               summary:        { total_queries: queries, avg_retrieval_score: nil, chunks_never_accessed: chunks.where(access_count: 0).count,
                                 chunks_below_threshold: stale.count }
             }
-          rescue IOError, SystemCallError, Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance.quality_report')
-            { success: false, error: e.message }
           end
+          private_class_method :quality_for_principal
 
           def build_local_stats(path, scan_entries, manifest_file, last_ingest)
             {

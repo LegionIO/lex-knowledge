@@ -1,0 +1,155 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'support/knowledge_approvals'
+
+RSpec.describe 'Knowledge operation logging' do
+  let(:events) { [] }
+  let(:ingest) { Legion::Extensions::Knowledge::Runners::Ingest }
+  let(:query) { Legion::Extensions::Knowledge::Runners::Query }
+  let(:monitor) { Legion::Extensions::Knowledge::Runners::Monitor }
+  let(:maintenance) { Legion::Extensions::Knowledge::Runners::Maintenance }
+  let(:manifest) { Legion::Extensions::Knowledge::Helpers::ManifestStore }
+  let(:matcher) { Legion::Extensions::Knowledge::Helpers::LocalReference }
+
+  def messages
+    events.map(&:last)
+  end
+
+  before do
+    allow(Legion::Logging).to receive(:emit_tagged) do |level, message, **|
+      events << [level, Legion::Logging::Helper.current_log_method, message]
+    end
+    [ingest, query, monitor, maintenance, manifest, matcher, Legion::Extensions::Knowledge::Helpers::ApprovedSources].each do |receiver|
+      logger = Legion::Logging::TaggedLogger.new(level: :debug, segments: receiver.log.segments)
+      allow(receiver).to receive(:log).and_return(logger)
+    end
+  end
+
+  context 'with synthetic documents and no live services' do
+    include_context 'an identified Knowledge process'
+    include_context 'a corpus writer'
+
+    let(:source) { File.join(@directory, 'private-fixture.txt') }
+    let(:text) { 'Fixture document reserved for the local corpus' }
+
+    around do |example|
+      Dir.mktmpdir do |directory|
+        @directory = directory
+        example.run
+      end
+    end
+
+    before do
+      allow(Legion::Data).to receive(:connected?).and_return(false)
+      File.write(source, text)
+    end
+
+    it 'distinguishes a preview from processing, a durable receipt and a later unchanged checkpoint' do
+      expect(ingest.ingest_corpus(path: @directory, dry_run: true)).to include(success: true, chunks_created: 1)
+      expect(messages).to include(a_string_matching(/action=ingest_corpus status=preview/))
+      expect(messages.grep(/status=saved|action=apollo_write/)).to be_empty
+      expect(writes).to be_empty
+
+      events.clear
+      ingest.with_log_context(:caller) do
+        expect(ingest.ingest_corpus(path: @directory)).to include(success: true, chunks_created: 1)
+        expect(Legion::Logging::Helper.current_log_method).to eq('caller')
+      end
+      expect(events).to include([:debug, 'ingest_corpus', a_string_matching(/action=document status=processed/)],
+                                [:info, 'save', 'action=checkpoint status=saved files=1'],
+                                [:info, 'ingest_corpus', a_string_matching(/action=ingest_corpus status=completed/)])
+      expect(messages.index('action=checkpoint status=saved files=1')).to be > messages.index('action=apollo_write status=confirmed deduped=false')
+      expect(ingest.ingest_corpus(path: @directory)).to include(success: true, chunks_created: 0)
+      expect(messages).to include('action=checkpoint status=unchanged files=1')
+      expect(writes.size).to eq(1)
+      [text, source, process_identity[:canonical_name]].each { |value| expect(messages.join).not_to include(value) }
+    end
+
+    it 'reports stale checkpoint conflicts without claiming a successful save' do
+      expect(ingest.ingest_corpus(path: @directory)).to include(success: true)
+      events.clear
+      expect(manifest.save(corpus_path: @directory, manifest: [], expected: [])).to be(false)
+      expect(events).to include([:warn, 'save', 'action=checkpoint status=failed reason=conflict'])
+      expect(messages.grep(/status=saved/)).to be_empty
+      expect(manifest.load(corpus_path: @directory).size).to eq(1)
+    end
+
+    it 'distinguishes an incomplete scan from the checkpoint of its successful document' do
+      File.write(File.join(@directory, 'another.txt'), 'second fixture')
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest) do |**payload|
+        payload[:content] == text ? { success: true, entry_id: 42 } : { success: false, error: 'untrusted detail' }
+      end
+      expect(ingest.ingest_corpus(path: @directory)).to include(success: false, files_failed: 1, chunks_created: 1)
+      expect(messages).to include('action=document status=failed reason=write_failed failed=1',
+                                  'action=checkpoint status=saved files=1', a_string_matching(/action=ingest_corpus status=incomplete/))
+      expect(messages.join).not_to include('untrusted detail')
+      expect(manifest.load(corpus_path: @directory).map { |entry| entry[:path] }).to eq([source])
+    end
+
+    it 'reports an unavailable embedding without changing the inline failure or leaking its input' do
+      allow(ingest).to receive(:llm_embed_batch).and_return([])
+      expect(ingest.ingest_content(content: text)).to include(success: false, status: :failed, error: :embedding_failed)
+      expect(events).to include([:warn, 'ingest_content', 'action=ingest_content status=failed reason=embedding_failed failed=1'])
+      expect(messages.join).not_to include(text)
+      expect(writes).to be_empty
+    end
+
+    it 'keeps caught exceptions on the native path and restores context on a propagated programming error' do
+      failure = Timeout::Error.new('synthetic provider timeout')
+      allow(ingest).to receive(:llm_embed_batch).and_raise(failure)
+      expect(ingest).to receive(:handle_exception).with(failure, level: :warn, operation: 'knowledge.ingest.process_sections') do
+        expect(Legion::Logging::Helper.current_log_method).to eq('ingest_file')
+      end
+      expect(ingest.ingest_file(file_path: source)).to include(success: false, error: :ingest_failed)
+      allow(ingest).to receive(:llm_embed_batch).and_raise(NoMethodError, 'broken provider')
+      ingest.with_log_context(:caller) do
+        expect { ingest.ingest_file(file_path: source) }.to raise_error(NoMethodError, /broken provider/)
+        expect(Legion::Logging::Helper.current_log_method).to eq('caller')
+      end
+    end
+
+    it 'distinguishes a refused query from a failed provider and a valid empty response' do
+      expect(query.retrieve(question: text, request_identity: nil)).to include(success: false, error: 'identity_required')
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
+        .and_return({ success: false }, { success: true, entries: [] })
+      2.times { expect(query.query(question: text, synthesize: false)).to include(success: true, sources: []) }
+      expect(events).to include([:warn, 'retrieve', 'action=retrieve status=skipped reason=identity_required'],
+                                [:warn, 'query', 'action=apollo_retrieve status=failed'],
+                                [:debug, 'query', 'action=apollo_retrieve status=completed candidates=0'])
+      expect(messages.join).not_to include(text)
+    end
+
+    it 'reports watcher status, deferred monitor work and health without exposing paths' do
+      expect(monitor.add_monitor(path: @directory)).to include(success: true)
+      expect(monitor.monitor_status).to include(total_monitors: 1, total_files: 1)
+      expect(ingest.ingest_corpus(scheduled: true)).to include(success: true, monitors_processed: 1)
+      expect(maintenance.health(path: @directory)).to include(success: true)
+      expect(messages).to include('action=monitor_status monitors=1 failed=0 files=1',
+                                  'action=ingest_monitors status=completed processed=1 failed=0',
+                                  'action=health files=1 tracked=1 indexed=0 chunks=0')
+      expect(messages.join).not_to include(@directory)
+    end
+  end
+
+  context 'when GAIA invokes the local helpers without a runner' do
+    include_context 'local knowledge approvals'
+
+    it 'traces approval, matching and withdrawal without disclosing the binding or evidence' do
+      expect(store.grant!(row: row, owner: owner)).to be(true)
+      expect(store.revision(**selection)).to eq(row[:revision])
+      reference = provider.current(**selector).first
+      expect(matcher.goal_support(scope: scope, reference: reference, cues: ['rollback'])).to include(matched_count: 1)
+      expect(matcher.matches(scope: 'different', reference: reference, cues: ['rollback'])).to be_empty
+      expect(store.revoke!(**revocation)).to be(true)
+      expect(provider.current(**selector)).to be_empty
+      expect(events).to include([:info, 'grant!', 'action=grant_source success=true'],
+                                [:debug, 'matches', 'action=match_reference status=completed passages=1'],
+                                [:debug, 'matches', 'action=match_reference status=skipped reason=unavailable'],
+                                [:info, 'revoke!', 'action=revoke_source success=true'])
+      [path, scope, owner, 'rollback', topic, row[:document_id], row[:revision], selector[:agent_id]].each do |private_value|
+        expect(messages.join).not_to include(private_value)
+      end
+    end
+  end
+end

@@ -49,28 +49,41 @@ module Legion
           end
 
           def references(entry_id:, context:, content_hash:, **)
-            return [] if context[:retired]
+            if context[:retired]
+              log.debug('action=lookup_receipt status=skipped reason=retired')
+              return []
+            end
             return [context] unless context.key?(:manifest_id)
 
             root = root_for(context: context)
-            return [] unless root
+            unless root
+              log.debug('action=lookup_receipt status=skipped reason=unknown_root')
+              return []
+            end
 
             roots = ([root] | configured_roots).first(manifest_limit)
             positions = roots.flat_map { |directory| by_entry(root: directory).fetch(entry_id, []) }
-            positions.select { |row| row[:content_hash] == content_hash.to_s.rstrip }
+            matches = positions.select { |row| row[:content_hash] == content_hash.to_s.rstrip }
+            log.debug { "action=lookup_receipt matches=#{matches.size} roots=#{roots.size}" }
+            matches
           end
 
           def neighbors(context:, radius:, **)
             index = context[:chunk_index]
             key = context.values_at(:document_id, :revision, :section_index)
-            @sections.fetch(key, []).select { |row| (row[:chunk_index] - index).abs <= radius }
+            matches = @sections.fetch(key, []).select { |row| (row[:chunk_index] - index).abs <= radius }
+            log.debug { "action=receipt_neighbors matches=#{matches.size}" }
+            matches
           end
 
           # Cleanup must have complete coverage. Never archive a chunk still
           # cited by another file in this root or a configured sibling.
           def retained_ids(root:, **)
             roots = [root] | configured_roots
-            return if roots.size > manifest_limit
+            if roots.size > manifest_limit
+              log.warn('action=retained_ids status=skipped reason=manifest_limit')
+              return
+            end
 
             ids = Set.new
             roots.each do |directory|
@@ -81,6 +94,7 @@ module Legion
                 entry[:occurrences].each { |position| ids << position[:entry_id] }
               end
             end
+            log.debug { "action=retained_ids roots=#{roots.size} retained=#{ids.size}" }
             ids
           end
 

@@ -15,20 +15,25 @@ module Legion
           module_function
 
           def parse(file_path:, **)
-            return [{ error: 'unsupported source' }] if restricted_source?(file_path: file_path)
+            if restricted_source?(file_path: file_path)
+              log.debug('action=parse_document status=skipped reason=restricted_source')
+              return [{ error: 'unsupported source' }]
+            end
 
             ext = ::File.extname(file_path).downcase
 
-            case ext
-            when '.md'
-              parse_markdown(file_path: file_path)
-            when '.txt'
-              parse_text(file_path: file_path)
-            when '.pdf', '.docx'
-              extract_via_data(file_path: file_path)
-            else
-              [{ error: 'unsupported format', source_file: file_path }]
-            end
+            sections = case ext
+                       when '.md'
+                         parse_markdown(file_path: file_path)
+                       when '.txt'
+                         parse_text(file_path: file_path)
+                       when '.pdf', '.docx'
+                         extract_via_data(file_path: file_path)
+                       else
+                         [{ error: 'unsupported format', source_file: file_path }]
+                       end
+            log.debug { "action=parse_document status=#{sections.first&.key?(:error) ? :failed : :parsed} sections=#{sections.size}" }
+            sections
           end
 
           def parse_markdown(file_path:, **)

@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/extensions/knowledge/settings'
 require 'legion/settings/helper'
+require 'legion/logging/helper'
 
 module Legion
   module Extensions
@@ -12,6 +13,7 @@ module Legion
         # walkers, synthesis, embeddings or knowledge publication are involved.
         module LocalReference
           extend Legion::Settings::Helper
+          extend Legion::Logging::Helper
 
           HEADING = /\A {0,3}\#{1,6}[ \t]+/
           CONTINUOUS_SCRIPT = /[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Hangul}]/
@@ -25,34 +27,58 @@ module Legion
             # passage, its location, or even the matching terms. The host must
             # supply a current grant again for each decision.
             def goal_support(scope:, reference:, cues:, **)
-              best = matches(scope: scope, reference: reference, cues: cues).first
-              return unless best
+              with_log_context(__method__) do
+                best = matches(scope: scope, reference: reference, cues: cues).first
+                log.debug { "action=goal_support matched=#{!best.nil?}" }
+                return unless best
 
-              { document_id: best[:document_id], matched_count: best[:matched_cues].size }
+                { document_id: best[:document_id], matched_count: best[:matched_cues].size }
+              end
             end
 
             def matches(scope:, reference:, cues:, **)
-              return [] unless settings[:enabled] == true
+              with_log_context(__method__) do
+                unless settings[:enabled] == true
+                  log.debug('action=match_reference status=skipped reason=disabled')
+                  return []
+                end
 
-              # The local approval provider is optional for corpus-only installations.
-              return [] unless defined?(Legion::Apollo::Local::Reference)
-              return [] unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
-              return [] unless cues.is_a?(Array) && !cues.empty?
+                # The local approval provider is optional for corpus-only installations.
+                unless defined?(Legion::Apollo::Local::Reference) && reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
+                  log.debug('action=match_reference status=skipped reason=missing_grant')
+                  return []
+                end
+                unless cues.is_a?(Array) && !cues.empty?
+                  log.debug('action=match_reference status=skipped reason=no_cues')
+                  return []
+                end
 
-              limits = settings[:local_reference]
-              raise ArgumentError, 'local_reference must be a hash' unless limits.is_a?(Hash)
+                limits = settings[:local_reference]
+                raise ArgumentError, 'local_reference must be a hash' unless limits.is_a?(Hash)
 
-              limits = limits.dup
-              validate_limits!(limits: limits)
-              return [] if cues.size > limits[:max_cues]
+                limits = limits.dup
+                validate_limits!(limits: limits)
+                if cues.size > limits[:max_cues]
+                  log.debug('action=match_reference status=skipped reason=cue_limit')
+                  return []
+                end
 
-              terms = terms_for(cues: cues, max_bytes: limits[:max_cue_bytes])
-              return [] if terms.empty?
+                terms = terms_for(cues: cues, max_bytes: limits[:max_cue_bytes])
+                if terms.empty?
+                  log.debug('action=match_reference status=skipped reason=no_terms')
+                  return []
+                end
 
-              text = reference.read(scope: scope)
-              return [] unless text
+                text = reference.read(scope: scope)
+                unless text
+                  log.debug('action=match_reference status=skipped reason=unavailable')
+                  return []
+                end
 
-              passages(text: text, document_id: reference.id, terms: terms, limits: limits)
+                results = passages(text: text, document_id: reference.id, terms: terms, limits: limits)
+                log.debug { "action=match_reference status=completed passages=#{results.size}" }
+                results
+              end
             end
 
             private
