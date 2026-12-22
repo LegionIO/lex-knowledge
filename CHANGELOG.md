@@ -8,6 +8,7 @@
 - Persist owner-managed approval metadata with restrictive permissions and atomic updates. Recheck expiry, identity, file revisions and revocation at use. Forget only the requested agent and relationship, including interrupted updates.
 
 ### Fixed
+- Leave signed corpus requests unmapped while Data is offline or its identity models are missing or bound to a previous connection. Use the Knowledge monitor registry directly for citation and cleanup checks.
 - Keep prior complete revisions visible when a replacement is interrupted. Reject unconfirmed publication, incomplete walks and changed mounts. Recheck ownership and protect shared chunks during cleanup.
 - Search Apollo's normalized and legacy document tags, restore scoped source metadata, and keep neighboring chunks within their own section and revision.
 - Honor disabled Knowledge settings on manual work. Resolve authenticated callers through their actual identity instead of inheriting the daemon's private access.

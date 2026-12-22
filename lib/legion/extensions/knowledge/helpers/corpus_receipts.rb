@@ -87,8 +87,6 @@ module Legion
           private
 
           def configured_roots
-            return [] unless defined?(Legion::Extensions::Knowledge::Runners::Monitor)
-
             @configured_roots ||= Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.map { |monitor| monitor.fetch(:path) }.uniq
           end
 

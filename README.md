@@ -283,7 +283,10 @@ The host passes the authenticated middleware request to `query` and
 `retrieve`. A local human must match the bound process identity. A
 signed human needs one active identity mapping for that login provider
 and issuer-scoped key. Missing, ambiguous and non-human identities return
-`identity_required`. Trusted in-process jobs without a request continue
+`identity_required`. Signed requests also return `identity_required` with
+no sources when Data is offline, an identity model is unavailable, or a
+model still points to a previous database connection. The host owns model
+loading and reconnection. Trusted in-process jobs without a request continue
 using the process principal. A request body cannot choose a database ID.
 
 Set `expand_neighbors: true` on `retrieve` or `query` to include adjacent

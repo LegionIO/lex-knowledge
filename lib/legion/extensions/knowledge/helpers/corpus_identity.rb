@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'legion/logging/helper'
 
 module Legion
@@ -7,7 +8,11 @@ module Legion
     module Knowledge
       module Helpers
         module CorpusIdentity
+          extend Legion::Data::Helper
           extend Legion::Logging::Helper
+
+          IDENTITY_MODELS = %w[identity/providers identity/identity identity/principal].freeze
+          private_constant :IDENTITY_MODELS
 
           class << self
             # A standalone client has no host process identity. A name or a
@@ -51,9 +56,21 @@ module Legion
               owner[:identity_principal_id] if request.source == credential
             end
 
+            def identity_models_ready?(**)
+              return false unless Legion::Data.connected?
+
+              # The model registry can outlive a connection. A later setup
+              # may disable autoload or leave models bound to the old database.
+              loaded = Legion::Data::Models.loaded_models
+              return false unless loaded && IDENTITY_MODELS.all? { |name| loaded.include?(name) }
+
+              connection = data_connection
+              models = [Legion::Data::Model::Identity::Provider, Legion::Data::Model::Identity::Identity, Legion::Data::Model::Identity::Principal]
+              models.all? { |model| model.db.equal?(connection) }
+            end
+
             def mapped_principal(provider:, key:)
-              return unless defined?(Legion::Data::Model::Identity::Provider) && Legion::Data.connected?
-              return unless defined?(Legion::Data::Model::Identity::Identity) && defined?(Legion::Data::Model::Identity::Principal)
+              return unless identity_models_ready?
 
               provider_id = Legion::Data::Model::Identity::Provider.where(name: provider, enabled: true, facing: %w[human both]).get(:id)
               return unless provider_id
