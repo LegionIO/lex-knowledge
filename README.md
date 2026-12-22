@@ -87,6 +87,48 @@ in the strongest passage. A disabled extension, wrong scope, absent grant
 or missing match returns `nil`. Each decision needs a current grant. A match
 can help prioritize an existing need and never counts as human feedback.
 
+## Approving one revision for GAIA
+
+On a host with the Coldstart owner command, sign in as the person who
+will use the reference. Run the command on the same machine and under the
+same operating-system account as the local daemon.
+
+```sh
+legionio coldstart ingest ./guide.md --approve
+legionio coldstart ingest ./guide.md --revoke
+```
+
+The daemon authenticates the person and supplies the relationship and
+project scope. Only the local command handles the file path. Add
+`--expires-at 2027-06-01T00:00:00Z` for an explicit deadline. For a
+data-only JSON release fixture, use `--purpose release_check` on both
+commands. The default `reference` purpose accepts only Markdown and text.
+Use one regular file you own. Links, directories, ambiguous paths and
+group- or world-writable sources are rejected.
+
+The private `.knowledge-sources/approvals` file under the first native
+settings directory holds metadata, including absolute paths, and never
+stores source contents. It is separate from the JSON settings loader.
+Each decision checks the current grant, scope, expiry, file identity and
+content digest. Removing the grant takes effect without a restart. A
+changed or replaced file needs new approval even if its text is restored.
+Forgetting a relationship clears its managed approvals and leaves the
+original files untouched.
+
+Trusted host integrations can instead configure `approved_sources` with
+the metadata returned by `Legion::Gaia.source_approval` for a specific
+identity and project. Treat those records as private settings and remove
+them through normal configuration reload. Keep configured and CLI-managed
+paths separate. Plain paths, past corpus scans and model messages cannot
+authorize a source.
+
+`ApprovedSources.current(agent_id:, scope:)` returns frozen Apollo
+references for the selected scope. Use `current_revisions` at commit to
+check the active document IDs and approval revisions without reading the
+source bodies. Each explicit reapproval gets a fresh revision. These
+lookups perform no directory scan, embedding, broker send or corpus write.
+An absent Apollo reference provider leaves this feature inactive.
+
 ## Configuration
 
 The extension reads `extensions.knowledge` through the native settings helper.
@@ -99,6 +141,9 @@ extensions:
   knowledge:
     enabled: true
     monitors: []
+    approved_sources: []
+    approved_source_limit: 4
+    approved_source_bytes: 262144
     corpus_path: null
     manifest_directory: ~/.legionio/knowledge
     scan_extensions: [".md", ".txt", ".docx", ".pdf"]

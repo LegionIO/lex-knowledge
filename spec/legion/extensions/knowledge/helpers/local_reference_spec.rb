@@ -35,7 +35,8 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
 
   it 'keeps overlapping calls local to the approved document, its cues and its settings' do
     expect(described_class).to be_instance_of(Module)
-    expect(described_class.singleton_methods(false)).to contain_exactly(:matches, :goal_support)
+    expect(described_class.singleton_methods(false)).to contain_exactly(:matches, :goal_support, :remote_invocable?)
+    expect(described_class.remote_invocable?).to be(false)
     other_scope = Digest::SHA256.hexdigest('another scope')
     other_id = Digest::SHA256.hexdigest('another revision')
     other = reference_class.new(scope: other_scope, text: "beta\n\nbeta again", id: other_id)

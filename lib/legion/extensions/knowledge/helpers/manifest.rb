@@ -27,6 +27,8 @@ module Legion
             if ::File.directory?(entry)
               ::Dir.children(entry).each { |c| walk(::File.join(entry, c), extensions, results, &) }
             elsif ::File.file?(entry) && extensions.include?(::File.extname(entry).downcase)
+              return unless ::File.lstat(entry).nlink == 1
+
               # Word writes a non-document owner file beside an open document.
               return if basename.start_with?('~$') && ::File.extname(basename).casecmp?('.docx')
 

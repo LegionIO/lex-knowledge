@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.23] - 2026-12-22
+
+### Added
+- Resolve current, explicitly approved local document revisions for one GAIA agent, relationship, project and purpose. Keep JSON release checks separate from text references.
+- Persist owner-managed approval metadata with restrictive permissions and atomic updates. Recheck expiry, identity, file revisions and revocation at use. Forget only the requested agent and relationship, including interrupted updates.
+
+### Fixed
+- Honor disabled Knowledge settings before reading any local reference. Reject linked aliases that could expose private approval metadata through corpus ingestion.
+
 ## [0.6.22] - 2026-12-21
 
 ### Added

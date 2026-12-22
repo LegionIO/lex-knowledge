@@ -8,37 +8,43 @@ module Legion
       # Untrusted requests cannot raise these ceilings. Each deployment can
       # lower the active limits without changing the maximum allowed values.
       LOCAL_REFERENCE_MAXIMUMS = { max_cues: 8, max_cue_bytes: 120, max_passages: 24, excerpt_bytes: 480, overlap_bytes: 128 }.freeze
+      MAX_APPROVED_SOURCES = 8
+      MAX_APPROVALS = 128
+      MAX_APPROVED_BYTES = 256 * 1024
 
       def self.default_settings(**)
         {
-          enabled:            true,
-          corpus_path:        nil,
-          monitors:           [],
-          manifest_directory: '~/.legionio/knowledge',
-          scan_extensions:    %w[.md .txt .docx .pdf],
-          monitor_extensions: %w[.md .txt],
-          local_reference:    LOCAL_REFERENCE_MAXIMUMS.dup,
-          chunker:            {
+          enabled:               true,
+          corpus_path:           nil,
+          monitors:              [],
+          approved_sources:      [],
+          approved_source_limit: 4,
+          approved_source_bytes: MAX_APPROVED_BYTES,
+          manifest_directory:    '~/.legionio/knowledge',
+          scan_extensions:       %w[.md .txt .docx .pdf],
+          monitor_extensions:    %w[.md .txt],
+          local_reference:       LOCAL_REFERENCE_MAXIMUMS.dup,
+          chunker:               {
             max_tokens:      512,
             overlap_tokens:  128,
             chars_per_token: 4
           },
-          query:              {
+          query:                 {
             top_k:           5,
             neighbor_radius: 1
           },
-          ingest:             {
+          ingest:                {
             batch_size:           32,
             embedding_dimensions: 1024,
             filter_prompt:        nil,
             filter_threshold:     0.5
           },
-          maintenance:        {
+          maintenance:           {
             stale_threshold:      0.3,
             cold_chunk_days:      7,
             quality_report_limit: 10
           },
-          actors:             {
+          actors:                {
             watcher_interval:              300,
             watcher_operations_per_second: 0,
             maintenance_interval:          21_600

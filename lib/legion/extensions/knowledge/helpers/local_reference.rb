@@ -17,12 +17,14 @@ module Legion
           CONTINUOUS_SCRIPT = /[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Hangul}]/
 
           class << self
+            def remote_invocable?(**)
+              false
+            end
+
             # A planner can prioritize an existing need without receiving the
             # passage, its location, or even the matching terms. The host must
             # supply a current grant again for each decision.
             def goal_support(scope:, reference:, cues:, **)
-              return unless settings[:enabled] == true
-
               best = matches(scope: scope, reference: reference, cues: cues).first
               return unless best
 
@@ -30,6 +32,8 @@ module Legion
             end
 
             def matches(scope:, reference:, cues:, **)
+              return [] unless settings[:enabled] == true
+
               # The local approval provider is optional for corpus-only installations.
               return [] unless defined?(Legion::Apollo::Local::Reference)
               return [] unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?

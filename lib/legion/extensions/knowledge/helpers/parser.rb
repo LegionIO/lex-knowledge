@@ -3,6 +3,7 @@
 require 'legion/data'
 require 'legion/data/extract/handlers/docx'
 require 'legion/data/extract/handlers/pdf'
+require 'legion/extensions/knowledge/helpers/approval_file'
 
 module Legion
   module Extensions
@@ -14,6 +15,8 @@ module Legion
           module_function
 
           def parse(file_path:, **)
+            return [{ error: 'unsupported source' }] if restricted_source?(file_path: file_path)
+
             ext = ::File.extname(file_path).downcase
 
             case ext
@@ -29,7 +32,9 @@ module Legion
           end
 
           def parse_markdown(file_path:, **)
-            content = ::File.read(file_path, encoding: 'utf-8')
+            content = read_document(file_path: file_path)
+            return [{ error: 'unsupported source' }] unless content
+
             sections        = []
             current_heading = ::File.basename(file_path, '.*')
             current_lines   = []
@@ -55,6 +60,8 @@ module Legion
           end
 
           def extract_via_data(file_path:, **)
+            return [{ error: 'unsupported source' }] if restricted_source?(file_path: file_path)
+
             result = ::Legion::Data::Extract.extract(file_path, type: :auto)
             return [{ error: 'extraction_failed', source_file: file_path, detail: result }] unless result.is_a?(Hash) && result[:text]
 
@@ -66,11 +73,31 @@ module Legion
           end
 
           def parse_text(file_path:, **)
-            content = ::File.read(file_path, encoding: 'utf-8')
+            content = read_document(file_path: file_path)
+            return [{ error: 'unsupported source' }] unless content
+
             heading = ::File.basename(file_path, '.*')
 
             [{ heading: heading, section_path: [], content: content.strip, source_file: file_path }]
           end
+
+          def restricted_source?(file_path:, **)
+            return true if ::File.symlink?(file_path)
+            return false unless ::File.exist?(file_path)
+
+            stat = ::File.lstat(file_path)
+            !stat.file? || stat.nlink != 1 || ::File.basename(::File.dirname(::File.realpath(file_path))) == Legion::Extensions::Knowledge::Helpers::ApprovalFile::DIRECTORY
+          end
+          private_class_method :restricted_source?
+
+          def read_document(file_path:, **)
+            return if restricted_source?(file_path: file_path)
+
+            ::File.open(file_path, ::File::RDONLY | ::File::NOFOLLOW | ::File::NONBLOCK, encoding: 'UTF-8') do |file|
+              file.read if file.stat.file? && file.stat.nlink == 1
+            end
+          end
+          private_class_method :read_document
 
           def flush_section(sections, heading, section_path, lines, file_path)
             content = lines.join.strip

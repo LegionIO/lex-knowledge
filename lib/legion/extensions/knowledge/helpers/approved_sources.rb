@@ -1,0 +1,141 @@
+# frozen_string_literal: true
+
+require 'securerandom'
+require 'legion/extensions/knowledge/helpers/approval_file'
+require 'legion/extensions/knowledge/helpers/source_revision'
+
+module Legion
+  module Extensions
+    module Knowledge
+      module Helpers
+        # A trusted local operator approves an exact file for a single GAIA
+        # scope. Only an operator grant or explicitly configured metadata can
+        # activate an approval. No watcher, task or past ingestion can do so.
+        class ApprovedSources
+          extend Legion::Extensions::Knowledge::Helpers::SourceRevision
+
+          class << self
+            def remote_invocable?(**)
+              false
+            end
+
+            # Returns metadata for the operator's settings file. Building a
+            # record does not grant access or modify any process configuration.
+            def approval(agent_id:, scope:, path:, approved: false, purpose: :reference, sha256: nil, expires_at: nil, **)
+              return unless approved.equal?(true) && available? && valid_scope?(agent_id: agent_id, scope: scope)
+              return unless valid_path?(path: path, purpose: purpose.to_s) && unexpired?(expires_at: expires_at)
+              return unless sha256.nil? || digest?(value: sha256)
+
+              row = { agent_id: agent_id, scope: scope, path: path, purpose: purpose.to_s, approved: true, expires_at: expires_at }.compact
+              metadata = snapshot(row: row)
+              read_file(row: metadata) do |text, stat|
+                hash = Digest::SHA256.hexdigest(text)
+                next if sha256 && sha256 != hash
+
+                reference = grant(scope: metadata[:scope], text: text, sha256: hash)
+                next unless reference
+
+                binding = metadata.merge(sha256: hash.freeze, document_id: reference.id, approval_id: SecureRandom.hex(32).freeze)
+                binding.merge(revision: revision(row: binding, stat: stat)).freeze
+              end
+            end
+
+            # Resolve just the selected revisions before the caller enters
+            # its transaction. Never cache document contents across decisions.
+            def current(agent_id:, scope:, purpose: :reference, **)
+              selector = { agent_id: agent_id, scope: scope, purpose: purpose.to_s }
+              rows = bindings(**selector)
+              return [].freeze if rows.empty?
+
+              sources = rows.filter_map do |row|
+                read_file(row: row) do |text, stat|
+                  next unless valid_revision?(row: row, stat: stat)
+
+                  reference = grant(scope: row[:scope], text: text, sha256: row[:sha256])
+                  [reference, row[:revision]] if reference && reference.id == row[:document_id]
+                end
+              end
+              active = current_revisions(**selector)
+              sources.filter_map { |source, revision| source if active[source.id] == revision }.uniq(&:id).freeze
+            end
+
+            # Check operator metadata again at commit without opening source
+            # documents or enumerating directories. Reapproval rotates the token.
+            def current_revisions(agent_id:, scope:, purpose: :reference, **)
+              bindings(agent_id: agent_id, scope: scope, purpose: purpose.to_s).each_with_object({}) do |row, revisions|
+                revisions[row[:document_id]] ||= row[:revision] if current_record?(row: row)
+              end.freeze
+            end
+
+            def current_ids(agent_id:, scope:, purpose: :reference, **)
+              current_revisions(agent_id: agent_id, scope: scope, purpose: purpose).keys.freeze
+            end
+
+            def current?(agent_id:, scope:, document_id:, purpose: :reference, **)
+              digest?(value: document_id) && current_ids(agent_id: agent_id, scope: scope, purpose: purpose).include?(document_id)
+            end
+
+            private
+
+            def available?
+              # Apollo is optional for standalone corpus-only installations.
+              settings[:enabled] == true && !defined?(Legion::Apollo::Local::Reference).nil?
+            end
+
+            def bindings(agent_id:, scope:, purpose:)
+              return [] unless available? && valid_scope?(agent_id: agent_id, scope: scope)
+
+              rows = settings[:approved_sources]
+              limit = settings[:approved_source_limit]
+              return [] unless rows.is_a?(Array) && rows.size <= Legion::Extensions::Knowledge::MAX_APPROVALS
+              return [] unless limit.is_a?(Integer) && limit.between?(1, Legion::Extensions::Knowledge::MAX_APPROVED_SOURCES)
+
+              managed = Legion::Extensions::Knowledge::Helpers::ApprovalFile.new.records(agent_id: agent_id, scope: scope, purpose: purpose)
+              return [] unless managed
+
+              selected = (rows + managed).select do |row|
+                row.is_a?(Hash) && row[:agent_id] == agent_id && row[:scope] == scope && row[:purpose] == purpose
+              end
+              unique_bindings(rows: selected).first(limit)
+            end
+
+            def unique_bindings(rows:)
+              rows.group_by { |row| row[:path] }.values.filter_map do |group|
+                next unless group.one? && valid_record?(row: group.first)
+
+                row = snapshot(row: group.first)
+                row if unexpired?(expires_at: row[:expires_at])
+              end
+            end
+
+            def grant(scope:, text:, sha256:)
+              Legion::Apollo::Local::Reference.approve(scope: scope, content: text, sha256: sha256, approved: true)
+            end
+
+            def read_file(row:)
+              path = row.fetch(:path)
+              before = file_stat(path: path)
+              return unless before
+              return if row.key?(:revision) && !valid_revision?(row: row, stat: before)
+
+              ::File.open(path, ::File::RDONLY | ::File::NOFOLLOW | ::File::NONBLOCK) do |file|
+                next unless file.stat.file? && fingerprint(stat: file.stat) == fingerprint(stat: before)
+
+                text = file.binmode.read(before.size + 1)
+                next unless text && text.bytesize == before.size
+
+                after = file_stat(path: path)
+                next unless after && fingerprint(stat: after) == fingerprint(stat: before)
+
+                yield text, after
+              end
+            rescue IOError, SystemCallError => e
+              handle_exception(redact(error: e, path: path), level: :warn, operation: 'knowledge.approved_sources.read')
+              nil
+            end
+          end
+        end
+      end
+    end
+  end
+end
