@@ -35,7 +35,7 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
 
   it 'keeps overlapping calls local to the approved document, its cues and its settings' do
     expect(described_class).to be_instance_of(Module)
-    expect(described_class.singleton_methods(false)).to eq([:matches])
+    expect(described_class.singleton_methods(false)).to contain_exactly(:matches, :goal_support)
     other_scope = Digest::SHA256.hexdigest('another scope')
     other_id = Digest::SHA256.hexdigest('another revision')
     other = reference_class.new(scope: other_scope, text: "beta\n\nbeta again", id: other_id)
@@ -51,6 +51,23 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
     expect(outer.size).to eq(2)
     expect(outer).to all(include(document_id: document_id, matched_cues: ['alpha'], gaia_private: true))
     expect(outer.map { |row| row[:excerpt] }).to eq(['alpha', 'alpha again'])
+  end
+
+  it 'reports only a scoped revision and distinct cue count to a planner' do
+    ref = reference_class.new(scope: scope, text: "# Secret\nsolar\n\nsolar and temperature", id: document_id)
+    request = { scope: scope, reference: ref, cues: %w[solar solar temperature] }
+    expect(described_class.goal_support(**request)).to eq(document_id: document_id, matched_count: 2)
+    expect(described_class.goal_support(**request, cues: ['unrelated'])).to be_nil
+    expect(described_class.goal_support(**request, scope: 'b' * 64)).to be_nil
+    expect(described_class.goal_support(**request, reference: nil)).to be_nil
+    expect(described_class.goal_support(**request, reference: { id: document_id, content: 'solar' }.freeze)).to be_nil
+  end
+
+  it 'does not read a grant when the extension is disabled' do
+    ref = reference_class.new(scope: scope, text: 'solar', id: document_id) { raise 'unexpected read' }
+    Legion::Settings.with_overlay(extensions: { knowledge: { enabled: false } }) do
+      expect(described_class.goal_support(scope: scope, reference: ref, cues: ['solar'], enabled: true)).to be_nil
+    end
   end
 
   it 'keeps simultaneous passage limits isolated from each other and from the host' do

@@ -2,7 +2,11 @@
 
 ## [0.6.22] - 2026-12-21
 
+### Added
+- `LocalReference.goal_support` lets a planner check an approved revision in the current relationship and project. It returns only the opaque revision ID and the number of distinct matching cues.
+
 ### Fixed
+- Read synthesized answers from the native one-shot LLM response's `message[:content]`. A missing content field raises a contract error.
 - Use `extensions.knowledge.chunker.chars_per_token` for split boundaries, paragraph overlap and token counts. The default remains four characters per token.
 - Use the namespaced Apollo entry and access log models for duplicate checks, neighboring chunks and maintenance. Include document chunks that Apollo stores as observations, while excluding archived chunks and retirement notices.
 - Keep cleanup within the selected directory and principal. Refuse to archive from an absent or unreadable manifest, and retain checkpoints for completed files during reindexing.

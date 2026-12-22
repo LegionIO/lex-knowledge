@@ -182,8 +182,8 @@ module Legion
                          "Context:\n#{context_text}\n\nQuestion: #{question}\n\nAnswer:"
                      end
 
-            result = llm_chat(prompt, caller: { extension: 'lex-knowledge' })
-            result.is_a?(Hash) ? result[:content] : result.content
+            result = llm_chat(message: prompt, caller: { extension: 'lex-knowledge' })
+            result.message.fetch(:content)
           rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.synthesize_answer')
             nil

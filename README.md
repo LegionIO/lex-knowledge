@@ -80,6 +80,13 @@ verbatim UTF-8 excerpt. Matching uses normalized literal Unicode cues.
 Treat excerpts marked `gaia_private: true` as untrusted private data for
 local owner review.
 
+For goal selection, use `LocalReference.goal_support` with the same
+`scope:`, `reference:` and `cues:` keywords. Its only fields are
+`document_id` and `matched_count`, the number of distinct cues matched
+in the strongest passage. A disabled extension, wrong scope, absent grant
+or missing match returns `nil`. Each decision needs a current grant. A match
+can help prioritize an existing need and never counts as human feedback.
+
 ## Configuration
 
 The extension reads `extensions.knowledge` through the native settings helper.

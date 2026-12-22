@@ -169,10 +169,16 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
       stub_const('Legion::LLM::LLMError', Class.new(StandardError))
     end
 
-    it 'sends the prompt through the native LLM helper only when requested' do
-      expect(described_class).to receive(:llm_chat).with('notes', caller: { extension: 'lex-knowledge' }).once.and_return(content: 'answer')
+    it 'uses the inference envelope returned by the native chat helper only when requested' do
+      response = Data.define(:message).new(message: { role: :assistant, content: 'answer' })
+      expect(described_class).to receive(:llm_chat).with(message: 'notes', caller: { extension: 'lex-knowledge' }).once.and_return(response)
       expect(described_class.query(question: 'notes', synthesize: false)[:answer]).to be_nil
       expect(described_class.query(question: 'notes')[:answer]).to eq('answer')
+    end
+
+    it 'does not turn malformed response envelopes into a successful empty answer' do
+      allow(described_class).to receive(:llm_chat).and_return(Data.define(:message).new(message: {}))
+      expect { described_class.query(question: 'notes') }.to raise_error(KeyError, /content/)
     end
 
     it 'keeps retrieval available on a provider error while surfacing programming errors' do

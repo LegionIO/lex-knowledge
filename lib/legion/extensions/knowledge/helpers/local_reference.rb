@@ -17,6 +17,18 @@ module Legion
           CONTINUOUS_SCRIPT = /[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Hangul}]/
 
           class << self
+            # A planner can prioritize an existing need without receiving the
+            # passage, its location, or even the matching terms. The host must
+            # supply a current grant again for each decision.
+            def goal_support(scope:, reference:, cues:, **)
+              return unless settings[:enabled] == true
+
+              best = matches(scope: scope, reference: reference, cues: cues).first
+              return unless best
+
+              { document_id: best[:document_id], matched_count: best[:matched_cues].size }
+            end
+
             def matches(scope:, reference:, cues:, **)
               # The local approval provider is optional for corpus-only installations.
               return [] unless defined?(Legion::Apollo::Local::Reference)
