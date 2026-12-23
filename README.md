@@ -31,6 +31,13 @@ operation names, decisions and counts without printing the source text, paths,
 queries or identities. Existing exception reports use the framework's
 `handle_exception` mechanism.
 
+Look for `action=gaia_llm_call source=lex-knowledge` at the native `unknown`
+level immediately before a model call. Filtering and synthesis report the
+user message size in bytes. A batch reports its item count and dimensions
+once. A single-item provider reports each submitted text's byte count and
+position. These events count attempts, including calls that fail. Retrieval
+and storage delegated to Apollo do not create additional Knowledge events.
+
 ## Usage
 
 Run these examples after the LegionIO host has loaded its extension helpers

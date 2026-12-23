@@ -3,6 +3,7 @@
 ## [0.6.25] - 2026-12-22
 
 ### Added
+- Emit a native `gaia_llm_call` log immediately before filtering, embedding and answer synthesis. A batch produces one event. Skipped work produces none.
 - Trace Knowledge runs and direct GAIA reference checks through Legion's native logger. Separate previews, processed files, confirmed Apollo writes and saved checkpoints. Report skipped work, unavailable services and partial failures with operation names and counts.
 
 ## [0.6.24] - 2026-12-22

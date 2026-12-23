@@ -16,6 +16,10 @@ RSpec.describe 'Knowledge operation logging' do
     events.map(&:last)
   end
 
+  def llm_calls
+    events.select { |level, _, message| level == :unknown && message.start_with?('action=gaia_llm_call source=lex-knowledge ') }
+  end
+
   before do
     allow(Legion::Logging).to receive(:emit_tagged) do |level, message, **|
       events << [level, Legion::Logging::Helper.current_log_method, message]
@@ -50,6 +54,7 @@ RSpec.describe 'Knowledge operation logging' do
       expect(messages).to include(a_string_matching(/action=ingest_corpus status=preview/))
       expect(messages.grep(/status=saved|action=apollo_write/)).to be_empty
       expect(writes).to be_empty
+      expect(llm_calls).to be_empty
 
       events.clear
       ingest.with_log_context(:caller) do
@@ -63,7 +68,65 @@ RSpec.describe 'Knowledge operation logging' do
       expect(ingest.ingest_corpus(path: @directory)).to include(success: true, chunks_created: 0)
       expect(messages).to include('action=checkpoint status=unchanged files=1')
       expect(writes.size).to eq(1)
+      expect(llm_calls.size).to eq(1)
       [text, source, process_identity[:canonical_name]].each { |value| expect(messages.join).not_to include(value) }
+    end
+
+    it 'emits one event per requested embedding batch even when the provider fails' do
+      chunks = [text, '另一个文档'].map { |content| { content: content } }
+      expect(ingest).to receive(:llm_embed_batch).once do |inputs, dimensions:, **|
+        expect(inputs).to eq(chunks.map { |chunk| chunk[:content] })
+        event = "action=gaia_llm_call source=lex-knowledge operation=batch_embed_chunks api=embed_batch items=2 dimensions=#{dimensions}"
+        expect(events.last).to match([:unknown, anything, event])
+        raise Legion::LLM::LLMError, 'fixture unavailable'
+      end
+      expect(ingest.send(:batch_embed_chunks, chunks: chunks)).to eq({})
+      expect(llm_calls.size).to eq(1)
+    end
+
+    it 'logs only the submitted single-item embedding when the next item is cancelled' do
+      stub_const('Legion::LLM', Module.new)
+      allow(Legion::LLM).to receive(:embed)
+      first = 'Résumé'
+      expect(ingest).to receive(:llm_embed).once do |input, dimensions:, **|
+        expect(input).to eq(first)
+        event = 'action=gaia_llm_call source=lex-knowledge operation=embed_individually api=embed ' \
+                "input_bytes=#{first.bytesize} index=0 dimensions=#{dimensions}"
+        expect(events.last).to match([:unknown, anything, event])
+        document_embedding(index: 0, dimensions: dimensions)
+      end
+      ingest.send(:batch_embed_chunks, chunks: [{ content: first }, { content: text }]) { false }
+      expect(llm_calls.size).to eq(1)
+    end
+
+    it 'emits one structured call for a repeated hash and none when filtering is disabled' do
+      chunk = { content: 'déjà vu', content_hash: 'same' }
+      chunks = [chunk, chunk.dup]
+      expect(ingest).to receive(:llm_structured).once do |messages:, **|
+        bytes = messages.last.fetch(:content).bytesize
+        expect(events.last.last).to eq("action=gaia_llm_call source=lex-knowledge operation=filter_chunk api=structured input_bytes=#{bytes}")
+        { data: { relevant: true, confidence: 1.0 } }
+      end
+      Legion::Settings.with_overlay(extensions: { knowledge: { ingest: { filter_prompt: 'Classify' } } }) do
+        expect(ingest.send(:filter_chunks, chunks: chunks, filter: false)).to eq(chunks)
+        expect(llm_calls).to be_empty
+        expect(ingest.send(:filter_chunks, chunks: chunks, filter: true)).to eq(chunks)
+      end
+      expect(llm_calls.size).to eq(1)
+    end
+
+    it 'logs the prepared chat prompt size only for synthesis, excluding the Apollo lookup' do
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant).and_return(success: true, entries: [{ content: text }])
+      expect(query.retrieve(question: 'Résumé')).to include(success: true)
+      expect(query.query(question: 'Résumé', synthesize: false)).to include(answer: nil)
+      expect(llm_calls).to be_empty
+      expect(query).to receive(:llm_chat).once do |message:, **|
+        event = "action=gaia_llm_call source=lex-knowledge operation=synthesize_answer api=chat input_bytes=#{message.bytesize} references=1"
+        expect(events.last).to eq([:unknown, 'query', event])
+        Data.define(:message).new(message: { content: 'fixture answer' })
+      end
+      expect(query.query(question: 'Résumé')).to include(answer: 'fixture answer')
+      expect(llm_calls.size).to eq(1)
     end
 
     it 'reports stale checkpoint conflicts without claiming a successful save' do

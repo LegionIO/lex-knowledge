@@ -179,6 +179,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     it 'does no embedding when all chunks exist' do
       allow(dataset).to receive(:select_map) { queries.last }
       expect(described_class).not_to receive(:llm_embed_batch)
+      expect(described_class.log).not_to receive(:unknown)
       expect(run_batches).to include(chunks_skipped: 5, success: true)
     end
 
@@ -203,6 +204,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
 
     it 'does not claim persistence without the optional LLM' do
       hide_const('Legion::LLM')
+      expect(described_class.log).not_to receive(:unknown)
       expect(run_batches).to include(success: false, chunks_failed: 3)
       expect(writes).to be_empty
     end
