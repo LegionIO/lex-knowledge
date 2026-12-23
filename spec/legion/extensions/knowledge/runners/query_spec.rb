@@ -3,6 +3,48 @@
 RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
   include_context 'an identified Knowledge process'
 
+  describe 'host tool schemas' do
+    %i[query retrieve].each do |operation|
+      it "requires the question and advertises typed controls without identity selectors on #{operation}" do
+        definition = described_class.definition_for(operation)
+        expect(definition).to include(remote_invocable: false, mcp_exposed: true)
+        inputs = definition.fetch(:inputs)
+        expect(inputs).to include(type: 'object', additionalProperties: false, required: ['question'])
+        properties = {
+          question: { type: 'string', minLength: 1 }, top_k: { type: 'integer', minimum: 1 },
+          expand_neighbors: { type: 'boolean' }, neighbor_radius: { type: 'integer', minimum: 0 }
+        }
+        properties[:synthesize] = { type: 'boolean' } if operation == :query
+        expect(inputs.fetch(:properties)).to eq(properties)
+        expect(definition.fetch(:outputs)).to include(:sources, :metadata, :success)
+      end
+    end
+  end
+
+  describe 'retrieval outcomes' do
+    before { stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new) }
+
+    it 'distinguishes an empty result from an acknowledgment or failed lookup' do
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
+        .and_return({ success: true, entries: [] }, { success: true, dispatched: :transport }, { success: false })
+      expect(described_class).not_to receive(:synthesize_answer)
+      expect(described_class.retrieve(question: 'notes').dig(:metadata, :retrieval_status)).to eq(:completed)
+      expect(described_class.retrieve(question: 'notes').dig(:metadata, :retrieval_status)).to eq(:failed)
+      failure = described_class.query(question: 'notes')
+      expect(failure).to include(success: true, sources: [], answer: nil)
+      expect(failure.dig(:metadata, :retrieval_status)).to eq(:failed)
+    end
+
+    it 'retains the native exception report on failed retrieval and propagates caller bugs' do
+      failure = Timeout::Error.new('fixture')
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant).and_raise(failure)
+      expect(described_class).to receive(:handle_exception).with(failure, level: :warn, operation: 'knowledge.query.retrieve_chunks')
+      expect(described_class.retrieve(question: 'notes').dig(:metadata, :retrieval_status)).to eq(:failed)
+      allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant).and_raise(NoMethodError, 'bad call')
+      expect { described_class.retrieve(question: 'notes') }.to raise_error(NoMethodError, /bad call/)
+    end
+  end
+
   describe 'authenticated queries' do
     let(:request_class) do
       Struct.new(:kind, :source, :canonical_name, :principal_id, keyword_init: true) do
@@ -48,6 +90,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
     it 'includes enriched metadata keys' do
       result = described_class.query(question: 'test', synthesize: false)
       expect(result[:success]).to be true
+      expect(result.dig(:metadata, :retrieval_status)).to eq(:unavailable)
       expect(result[:metadata]).to have_key(:confidence_avg)
       expect(result[:metadata]).to have_key(:confidence_range)
       expect(result[:metadata]).to have_key(:distance_range)
@@ -240,7 +283,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
       events.define_singleton_method(:emit) { |name, **payload| seen << [name, payload] }
       stub_const('Legion::Events', events)
       chunks = [{ id: 'private-key', content: 'private reference', distance: 0.5 }]
-      allow(described_class).to receive(:retrieve_chunks).and_return(chunks)
+      allow(described_class).to receive(:retrieve_chunks).and_return(status: :completed, entries: chunks)
       request = { question: 'private question', chunk_ids: ['private-key'], retrieval_score: 0.5 }
       2.times { expect(described_class.query(question: request[:question], synthesize: false)).to include(success: true) }
       described_class.record_feedback(**request)

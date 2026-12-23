@@ -77,6 +77,26 @@ Legion::Extensions::Knowledge::Runners::Query.retrieve(
 # => { success: true, sources: [...], metadata: { chunk_count: 3 } }
 ```
 
+### Search from a LegionIO tool client
+
+Call `legion-knowledge-query-retrieve` to get sources without generating
+an answer. Call `legion-knowledge-query-query` for synthesis, or set
+`synthesize` to `false` on that tool for retrieval alone. Both tools require
+`question`. The host supplies the identity. For example, send this input
+to the retrieval tool to include one adjacent chunk on each side.
+
+```json
+{ "question": "How does task routing work?", "top_k": 3, "expand_neighbors": true, "neighbor_radius": 1 }
+```
+
+Use a positive integer for `top_k` and a nonnegative integer for `neighbor_radius`.
+Omit either control to use the deployment settings. Inspect
+`metadata.retrieval_status` together with `sources`. A `completed` search
+can have zero hits. A `failed` search produced no usable result and skips
+synthesis. An `unavailable` search means the optional Apollo plugin was
+absent. The outer `success` field retains its existing meaning for callers
+that handle an empty result. Only matching passages count as evidence.
+
 ## Local reference evidence
 
 Use the stateless matcher with one frozen revision approved through

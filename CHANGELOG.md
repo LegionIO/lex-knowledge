@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.26] - 2026-12-23
+
+### Fixed
+- Declare the Knowledge retrieval and query tools with a required question, integer limits and Boolean options. The host supplies identity independently of tool inputs.
+- Report the retrieval outcome in `metadata.retrieval_status`. Keep empty results distinct from an unavailable plugin or failed lookup. Skip answer generation when retrieval fails.
+
 ## [0.6.25] - 2026-12-22
 
 ### Added

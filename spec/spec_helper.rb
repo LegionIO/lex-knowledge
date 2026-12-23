@@ -8,6 +8,18 @@ require 'fileutils'
 
 module Legion
   module Extensions
+    # Capture host declarations without making the standalone suite depend on LegionIO.
+    module Definitions
+      def definition(name, **fields)
+        @definitions ||= {}
+        @definitions[name] = fields
+      end
+
+      def definition_for(name, **)
+        @definitions.fetch(name)
+      end
+    end
+
     module Helpers
       module Lex; end
       module LLM; end

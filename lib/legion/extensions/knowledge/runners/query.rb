@@ -18,6 +18,27 @@ module Legion
           extend Legion::JSON::Helper
           extend Legion::Settings::Helper
 
+          # Standalone clients can load Knowledge without the host's runner DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            properties = {
+              question:         { type: 'string', minLength: 1 },
+              top_k:            { type: 'integer', minimum: 1 },
+              expand_neighbors: { type: 'boolean' },
+              neighbor_radius:  { type: 'integer', minimum: 0 }
+            }
+            inputs = { type: 'object', required: ['question'], properties: properties, additionalProperties: false }
+            outputs = { success: { type: 'boolean' }, sources: { type: 'array' }, metadata: { type: 'object' } }
+            definition :retrieve, remote_invocable: false, mcp_exposed: true,
+                                  desc: 'Retrieve matching document passages and citations without generating an answer.',
+                                  inputs: inputs, outputs: outputs
+            definition :query, remote_invocable: false, mcp_exposed: true,
+                               desc: 'Search documents and optionally synthesize an answer from the matching passages.',
+                               inputs: inputs.merge(properties: properties.merge(synthesize: { type: 'boolean' })),
+                               outputs: outputs.merge(answer: { type: %w[string null] })
+          end
+
           module_function
 
           def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)
@@ -38,23 +59,24 @@ module Legion
               resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
               resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
 
-              chunks = retrieve_chunks(
-                question,
-                resolved_k,
+              retrieval = retrieve_chunks(
+                question:         question,
+                top_k:            resolved_k,
                 principal_id:     principal,
                 expand_neighbors: expand_neighbors,
                 neighbor_radius:  resolved_radius
               )
+              chunks = retrieval.fetch(:entries)
 
               # The LLM plugin is optional for retrieval-only installations.
-              answer = synthesize_answer(question, chunks) if synthesize && defined?(Legion::LLM)
+              answer = synthesize_answer(question, chunks) if synthesize && retrieval[:status] != :failed && defined?(Legion::LLM)
 
               latency_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round
               response = {
                 success:  true,
                 answer:   answer,
                 sources:  chunks.map { |c| format_source(c) },
-                metadata: build_metadata(chunks, average_score(chunks), latency_ms)
+                metadata: build_metadata(retrieval: retrieval, latency_ms: latency_ms)
               }
               log.info { "action=query status=completed chunks=#{chunks.size} synthesized=#{!answer.nil?} latency_ms=#{latency_ms}" }
               response
@@ -80,18 +102,19 @@ module Legion
               resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
               resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
               log.debug { "action=retrieve status=started neighbors=#{expand_neighbors == true}" }
-              chunks = retrieve_chunks(
-                question,
-                resolved_k,
+              retrieval = retrieve_chunks(
+                question:         question,
+                top_k:            resolved_k,
                 principal_id:     principal,
                 expand_neighbors: expand_neighbors,
                 neighbor_radius:  resolved_radius
               )
+              chunks = retrieval.fetch(:entries)
 
               response = {
                 success:  true,
                 sources:  chunks.map { |c| format_source(c) },
-                metadata: build_metadata(chunks, average_score(chunks))
+                metadata: build_metadata(retrieval: retrieval)
               }
               log.debug { "action=retrieve status=completed chunks=#{chunks.size}" }
               response
@@ -132,11 +155,11 @@ module Legion
           end
           private_class_method :principal_for
 
-          def retrieve_chunks(question, top_k, principal_id:, expand_neighbors:, neighbor_radius:)
+          def retrieve_chunks(question:, top_k:, principal_id:, expand_neighbors:, neighbor_radius:, **)
             # Corpus inspection does not require the optional Apollo plugin.
             unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
               log.debug('action=apollo_retrieve status=skipped reason=unavailable')
-              return []
+              return { status: :unavailable, entries: [] }
             end
 
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
@@ -148,26 +171,27 @@ module Legion
               tags:                    %w[document_chunk documentchunk],
               tag_match:               :any
             )
-            unless result.is_a?(Hash) && result[:success]
+            unless result.is_a?(Hash) && result[:success] == true && result[:entries].is_a?(Array)
               log.warn('action=apollo_retrieve status=failed')
-              return []
+              return { status: :failed, entries: [] }
             end
 
-            chunks = Array(result[:entries])
+            chunks = result[:entries]
             log.debug { "action=apollo_retrieve status=completed candidates=#{chunks.size}" }
-            return chunks if chunks.empty? || !Legion::Data.connected?
+            return { status: :completed, entries: chunks } if chunks.empty? || !Legion::Data.connected?
 
             receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id, entry_ids: chunks.filter_map { |row| row[:id] })
             chunks = resolve_sources(chunks: chunks, principal_id: principal_id, receipts: receipts)
             log.debug { "action=resolve_sources status=completed retained=#{chunks.size}" }
-            return chunks unless expand_neighbors && neighbor_radius.to_i.positive?
-
-            merge_neighbor_chunks(chunks.flat_map do |chunk|
-              neighbor_window_for(chunk: chunk, radius: neighbor_radius.to_i, principal_id: principal_id, receipts: receipts)
-            end)
+            if expand_neighbors && neighbor_radius.to_i.positive?
+              chunks = merge_neighbor_chunks(chunks.flat_map do |chunk|
+                neighbor_window_for(chunk: chunk, radius: neighbor_radius.to_i, principal_id: principal_id, receipts: receipts)
+              end)
+            end
+            { status: :completed, entries: chunks }
           rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve_chunks')
-            []
+            { status: :failed, entries: [] }
           end
           private_class_method :retrieve_chunks
 
@@ -359,7 +383,8 @@ module Legion
           end
           private_class_method :average_score
 
-          def build_metadata(chunks, score, latency_ms = nil)
+          def build_metadata(retrieval:, latency_ms: nil, **)
+            chunks = retrieval.fetch(:entries)
             confidences = chunks.filter_map { |c| c[:confidence] }
             distances   = chunks.filter_map { |c| c[:distance] }
             source_names = chunks.filter_map do |c|
@@ -368,7 +393,8 @@ module Legion
             statuses = chunks.group_by { |c| c[:status] }.transform_values(&:size)
 
             meta = {
-              retrieval_score:   score,
+              retrieval_status:  retrieval.fetch(:status),
+              retrieval_score:   average_score(chunks),
               chunk_count:       chunks.size,
               confidence_avg:    confidences.empty? ? nil : (confidences.sum.to_f / confidences.size).round(4),
               confidence_range:  confidences.empty? ? nil : confidences.minmax,
