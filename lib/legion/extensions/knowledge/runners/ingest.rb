@@ -2,6 +2,7 @@
 
 require 'legion/extensions/knowledge/helpers/corpus_identity'
 require 'legion/extensions/knowledge/helpers/corpus_receipts'
+require 'legion/extensions/knowledge/helpers/corpus_versions'
 require 'legion/extensions/knowledge/helpers/watch_page'
 require 'securerandom'
 require 'legion/data'
@@ -121,6 +122,7 @@ module Legion
               end
             end
             delta = Legion::Extensions::Knowledge::Helpers::Manifest.diff(current: current, previous: force ? [] : previous)
+            previous = previous.to_h { |record| [record.fetch(:path), record] }
             completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path, page: page, **scan_options)
             result = process_documents(current: current, delta: delta, completed: completed, owner: owner, root: path,
                                        dry_run: dry_run, force: force, filter: filter, watch: watch)
@@ -138,7 +140,7 @@ module Legion
               return result.merge(success: false, error: :root_changed)
             end
 
-            outcome = finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous,
+            outcome = finalize_scan(result: result, completed: completed, delta: delta.merge(inspected: current, reindex: force), previous: previous,
                                     manifest: manifest, owner: owner, watch: watch, **scan_options)
             page&.commit(outcome: outcome)
             log.info do
@@ -188,7 +190,7 @@ module Legion
           private_class_method :process_documents
 
           def verified_checkpoints(previous:, current:, delta:, root:, page:, **scan_options)
-            completed = previous.to_h { |entry| [entry[:path], entry] }
+            completed = previous.dup
             # Upgrade an older checkpoint only after verifying that the
             # corresponding file is still present with the same digest.
             current.each do |entry|
@@ -216,13 +218,13 @@ module Legion
               result[:error] = file[:error]
               result[:files_failed] += 1
             else
-              completed[entry[:path]] = file[:receipt] ? entry.merge(file[:receipt]) : entry
+              completed[entry[:path]] = file[:receipt] ? entry.merge(file[:receipt], mtime: entry[:mtime].to_s) : entry
             end
           end
           private_class_method :record_file!
 
-          def finalize_scan(result:, completed:, removed:, previous:, manifest:, owner:, watch: nil, **scan_options)
-            removed.each do |file_path|
+          def finalize_scan(result:, completed:, delta:, previous:, manifest:, owner:, watch: nil, **scan_options)
+            delta[:removed].each do |file_path|
               break unless result[:success] && wait_for_io(watch: watch)
 
               if retire_file(file_path: file_path, owner: owner, watch: watch, root: manifest[:corpus_path],
@@ -239,13 +241,15 @@ module Legion
             if stopping?(watch: watch)
               result[:success] = false
               result[:error] = :stopping
+              completed.merge!(previous)
             end
-            if completed.values == previous
-              log.debug { "action=checkpoint status=unchanged files=#{completed.size}" }
-              return result
-            end
+            paths = delta[:inspected].filter_map { |row| row[:path] if row[:sha256] == completed.dig(row[:path], :sha256) }
+            paths.concat(delta[:removed].reject { |path| completed.key?(path) })
+            log.debug { "action=checkpoint status=unchanged files=#{completed.size}" } if paths.all? { |path| previous[path] == completed[path] }
+            versions = Legion::Extensions::Knowledge::Helpers::CorpusVersions.new(root: manifest[:corpus_path], owner: owner, monitor: watch&.dig(:monitor))
+            saved = versions.publish(previous: previous, completed: completed, paths: paths, reindex: delta[:reindex])
+            return result if result[:error] == :stopping
 
-            saved = Legion::Extensions::Knowledge::Helpers::ManifestStore.save(**manifest, manifest: completed.values, expected: previous)
             log.warn('action=ingest_corpus status=failed reason=manifest_write_failed') unless saved
             saved ? result : result.merge(success: false, error: :manifest_write_failed)
           end
@@ -372,7 +376,7 @@ module Legion
                 return { success: false, error: 'identity_required' }
               end
 
-              file = process_file(file_path: file_path, owner: owner, dry_run: false, force: force, filter: filter)
+              file = process_single_file(file_path: ::File.expand_path(file_path), owner: owner, dry_run: false, force: force, filter: filter)
               log.info do
                 "action=ingest_file status=#{file[:error] ? :failed : :completed} " \
                   "created=#{file[:created]} updated=#{file[:updated]} skipped=#{file[:skipped]} failed=#{file[:failed]}"
@@ -381,6 +385,36 @@ module Legion
                 chunks_skipped: file[:skipped], chunks_updated: file[:updated], chunks_failed: file[:failed] }.compact
             end
           end
+
+          def process_single_file(file_path:, owner:, force:, **)
+            empty = { created: 0, skipped: 0, updated: 0, failed: 0 }
+            entry = Legion::Extensions::Knowledge::Helpers::Parser.file_entry(file_path: file_path)
+            return empty.merge(error: :extraction_failed) unless entry
+
+            roots = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.map { |monitor| monitor.fetch(:path) }
+            root = roots.select { |directory| file_path.start_with?(::File.join(directory, '')) }.max_by(&:length) || ::File.dirname(file_path)
+            previous = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(
+              corpus_path: root, principal_id: owner[:identity_principal_id], strict: true, first_scan: true
+            )
+            key = Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: root)
+            return empty.merge(error: :root_changed) if previous.any? { |row| row[:root_key] && row[:root_key] != key }
+
+            entry[:root_key] = key
+            result = process_file(file_path: file_path, owner: owner, root: root, entry: entry, force: force, **)
+            return result if result[:error]
+            return result.merge(error: :stopping) if stopping?
+            return result.merge(error: :root_changed) unless key == Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: root)
+
+            previous = previous.to_h { |row| [row[:path], row] }
+            completed = previous.merge(file_path => entry.merge(result.fetch(:receipt), mtime: entry[:mtime].to_s))
+            versions = Legion::Extensions::Knowledge::Helpers::CorpusVersions.new(root: root, owner: owner)
+            saved = versions.publish(previous: previous, completed: completed, paths: [file_path], reindex: force)
+            saved ? result : result.merge(error: :manifest_write_failed)
+          rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'knowledge.ingest.single_file')
+            empty.merge(error: :ingest_failed)
+          end
+          private_class_method :process_single_file
 
           def process_file(file_path:, owner:, root: nil, entry: nil, **opts)
             log.debug('action=document status=started')
@@ -513,7 +547,9 @@ module Legion
             entries = Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id, content_hash: keys)
                                                         .exclude(status: 'archived')
             present = if receipts
-                        entries.where(is_latest: true).select_map(%i[content_hash id]).each_with_object(Set.new) do |(digest, id), found|
+                        context = Sequel.pg_jsonb_op(:source_context)
+                        staged = Sequel.&({ source_agent: 'lex-knowledge', source_channel: 'corpus_ingest' }, Sequel.~(context.get_text('manifest_id') => nil))
+                        entries.where(Sequel.|({ is_latest: true }, staged)).select_map(%i[content_hash id]).each_with_object(Set.new) do |(digest, id), found|
                           next unless Legion::Extensions::Knowledge::Helpers::ManifestStore.valid_id?(value: id)
 
                           receipts[digest.rstrip] = id
@@ -702,6 +738,7 @@ module Legion
             }
             payload[:embedding] = embedding.fetch(:vector)
             payload[:embedding_provenance] = embedding.fetch(:embedding_provenance)
+            payload[:is_latest] = false if context[:manifest_id]
 
             Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(**payload, **owner)
           end
@@ -723,6 +760,7 @@ module Legion
               source_agent:         'lex-knowledge',
               source_channel:       'corpus_ingest',
               context:              { source_file: file_path, retired: true },
+              is_latest:            false,
               **owner
             )
             persisted?(result: result)

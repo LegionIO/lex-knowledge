@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.29] - 2026-12-24
+
+### Fixed
+- Checkpoint explicit file imports without scanning siblings. A later corpus scan reuses the file's receipt.
+- Publish completed revisions through Apollo's `is_latest` flag. Preserve the original evidence and shared chunks, retry interrupted publications and restore the last confirmed checkpoint on a failed visibility update.
+- Keep historical results from consuming the requested passage count. Apollo 0.4.57 filters before ranking. Older installations receive one bounded lookup and Knowledge verifies the returned receipts before applying `top_k`.
+
+### Added
+- Narrow retrieval and synthesis to exact file basenames with `source_labels`. File results include the current `source_label`.
+- Allow an authenticated host to check stored citations with `CorpusReceipts.current_sources?`. An optional private verification block can receive exact, digest-checked excerpts. Set `query.source_label_limit` to lower the default eight-item budget.
+
 ## [0.6.28] - 2026-12-24
 
 ### Added

@@ -25,6 +25,8 @@ module Legion
             properties = {
               question:         { type: 'string', minLength: 1 },
               top_k:            { type: 'integer', minimum: 1 },
+              source_labels:    { type: 'array', minItems: 1, maxItems: Legion::Extensions::Knowledge::MAX_SOURCE_LABELS,
+                                  items: { type: 'string', minLength: 1, maxLength: Legion::Extensions::Knowledge::Helpers::CorpusReceipts::MAX_LABEL_BYTES } },
               expand_neighbors: { type: 'boolean' },
               neighbor_radius:  { type: 'integer', minimum: 0 }
             }
@@ -41,7 +43,8 @@ module Legion
 
           module_function
 
-          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)
+          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, source_labels: nil,
+                    **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=query status=skipped reason=disabled')
@@ -61,6 +64,7 @@ module Legion
 
               retrieval = retrieve_chunks(
                 question:         question,
+                source_labels:    source_labels,
                 top_k:            resolved_k,
                 principal_id:     principal,
                 expand_neighbors: expand_neighbors,
@@ -69,7 +73,9 @@ module Legion
               chunks = retrieval.fetch(:entries)
 
               # The LLM plugin is optional for retrieval-only installations.
-              answer = synthesize_answer(question, chunks) if synthesize && retrieval[:status] != :failed && defined?(Legion::LLM)
+              if synthesize && retrieval[:status] != :failed && (!source_labels || chunks.any?) && defined?(Legion::LLM)
+                answer = synthesize_answer(question, chunks)
+              end
 
               latency_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round
               response = {
@@ -86,7 +92,7 @@ module Legion
             end
           end
 
-          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, **)
+          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, source_labels: nil, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=retrieve status=skipped reason=disabled')
@@ -104,6 +110,7 @@ module Legion
               log.debug { "action=retrieve status=started neighbors=#{expand_neighbors == true}" }
               retrieval = retrieve_chunks(
                 question:         question,
+                source_labels:    source_labels,
                 top_k:            resolved_k,
                 principal_id:     principal,
                 expand_neighbors: expand_neighbors,
@@ -155,21 +162,26 @@ module Legion
           end
           private_class_method :principal_for
 
-          def retrieve_chunks(question:, top_k:, principal_id:, expand_neighbors:, neighbor_radius:, **)
+          def retrieve_chunks(question:, top_k:, principal_id:, expand_neighbors:, neighbor_radius:, source_labels: nil, **)
             # Corpus inspection does not require the optional Apollo plugin.
             unless defined?(Legion::Extensions::Apollo::Runners::Knowledge)
               log.debug('action=apollo_retrieve status=skipped reason=unavailable')
               return { status: :unavailable, entries: [] }
             end
 
+            selection = source_selection(labels: source_labels, principal_id: principal_id)
+            return { status: :failed, entries: [] } unless selection
+            return { status: :completed, entries: [] } if selection[:entry_ids] == []
+
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
               requesting_principal_id: principal_id,
               query:                   question,
-              limit:                   top_k,
+              limit:                   candidate_limit(top_k: top_k, principal_id: principal_id, labels: source_labels),
               # Apollo normalizes underscores out of tag values on write.
               # Older private entries can still carry the original spelling.
               tags:                    %w[document_chunk documentchunk],
-              tag_match:               :any
+              tag_match:               :any,
+              **selection
             )
             unless result.is_a?(Hash) && result[:success] == true && result[:entries].is_a?(Array)
               log.warn('action=apollo_retrieve status=failed')
@@ -178,10 +190,16 @@ module Legion
 
             chunks = result[:entries]
             log.debug { "action=apollo_retrieve status=completed candidates=#{chunks.size}" }
-            return { status: :completed, entries: chunks } if chunks.empty? || !Legion::Data.connected?
+            return { status: :completed, entries: [] } if chunks.empty?
+
+            unless Legion::Data.connected?
+              return { status: :failed, entries: [] } if source_labels
+
+              return { status: :completed, entries: chunks }
+            end
 
             receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id, entry_ids: chunks.filter_map { |row| row[:id] })
-            chunks = resolve_sources(chunks: chunks, principal_id: principal_id, receipts: receipts)
+            chunks = resolve_sources(chunks: chunks, principal_id: principal_id, receipts: receipts, labels: source_labels).first(top_k)
             log.debug { "action=resolve_sources status=completed retained=#{chunks.size}" }
             if expand_neighbors && neighbor_radius.to_i.positive?
               chunks = merge_neighbor_chunks(chunks.flat_map do |chunk|
@@ -189,45 +207,76 @@ module Legion
               end)
             end
             { status: :completed, entries: chunks }
-          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve_chunks')
             { status: :failed, entries: [] }
           end
           private_class_method :retrieve_chunks
 
+          def source_selection(labels:, principal_id:)
+            return {} if labels.nil?
+            return unless Legion::Extensions::Knowledge::Helpers::CorpusReceipts.labels?(values: labels) && Legion::Data.connected?
+
+            catalog = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
+            { entry_ids: catalog.matching_ids(labels: labels) }
+          end
+          private_class_method :source_selection
+
+          # Earlier Apollo versions rank historical rows as well. Increase the
+          # first and only lookup, then take top_k after verifying the receipts.
+          def candidate_limit(top_k:, principal_id:, labels:)
+            return top_k unless defined?(Legion::Extensions::Apollo::VERSION)
+            return top_k if Gem::Version.new(Legion::Extensions::Apollo::VERSION) >= Gem::Version.new('0.4.57')
+            return top_k unless Legion::Data.connected?
+
+            rows = Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id,
+                                                            source_agent: 'lex-knowledge', source_channel: 'corpus_ingest').exclude(status: 'archived')
+            budget = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source_entry_limit
+            return top_k + [rows.count, budget].min if labels
+
+            inactive = rows.where(Sequel.|({ is_latest: false }, Sequel[:expires_at] <= ::Time.now)).count
+            receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
+            top_k + [inactive, budget].min + receipts.unconfirmed_count(limit: budget - inactive)
+          end
+          private_class_method :candidate_limit
+
           def private_entries(principal_id:)
-            Legion::Data::Model::Apollo::Entry.where(access_scope: 'private', identity_principal_id: principal_id, is_latest: true,
-                                                     source_agent: 'lex-knowledge', source_channel: 'corpus_ingest')
-                                              .exclude(status: 'archived').where(Sequel.|({ expires_at: nil }, Sequel[:expires_at] > ::Time.now))
+            Legion::Extensions::Knowledge::Helpers::CorpusReceipts.private_entries(principal_id: principal_id)
           end
           private_class_method :private_entries
 
           # Apollo's public search formatter omits source_context. Resolve IDs
           # in one owner-filtered batch before returning or synthesizing text.
-          def resolve_sources(chunks:, principal_id:, receipts:)
-            ids = chunks.filter_map { |chunk| chunk[:id] if chunk[:source_agent] == 'lex-knowledge' || !chunk_context(chunk)[:source_file] }.to_set
-            return chunks if ids.empty?
+          def resolve_sources(chunks:, principal_id:, receipts:, labels: nil)
+            ids = chunks.filter_map { |chunk| chunk[:id] if labels || chunk[:source_agent] == 'lex-knowledge' || !chunk_context(chunk)[:source_file] }.to_set
+            return labels ? [] : chunks if ids.empty?
 
             rows = private_entries(principal_id: principal_id).where(id: ids.to_a).select(:id, :source_context, :content_hash, :content).to_hash(:id)
             chunks.filter_map do |chunk|
-              next chunk unless ids.include?(chunk[:id])
+              next(labels ? nil : chunk) unless ids.include?(chunk[:id])
 
               stored = rows[chunk[:id]]
               next unless stored
 
-              context = normalize_context(stored[:source_context])
-              next if context.empty?
-
-              live = receipts.references(entry_id: chunk[:id], context: context, content_hash: stored[:content_hash])
-              next if live.empty?
-
-              primary = live.first
-              metadata = matching_document?(left: context, right: primary) ? context.merge(primary) : primary
-              citations = live.filter_map { |ref| ref.slice(:document_id, :revision, :section_index, :chunk_index) if ref[:document_id] }
-              chunk.merge(content: stored[:content], metadata: metadata, citations: citations)
+              current_source(chunk: chunk, stored: stored, receipts: receipts, labels: labels)
             end
           end
           private_class_method :resolve_sources
+
+          def current_source(chunk:, stored:, receipts:, labels:)
+            context = normalize_context(stored[:source_context])
+            return if context.empty?
+
+            live = receipts.references(entry_id: chunk[:id], context: context, content_hash: stored[:content_hash])
+            live = live.select { |row| row[:manifest_id] && labels.include?(::File.basename(row[:source_file])) } if labels
+            return if live.empty?
+
+            primary = live.first
+            metadata = matching_document?(left: context, right: primary) ? context.merge(primary) : primary
+            citations = live.filter_map { |ref| ref.slice(:document_id, :revision, :section_index, :chunk_index) if ref[:document_id] }
+            chunk.merge(content: stored[:content], metadata: metadata, citations: citations)
+          end
+          private_class_method :current_source
 
           def matching_document?(left:, right:)
             %i[source_file document_id revision section_index].all? { |key| left[key] == right[key] }
@@ -341,6 +390,10 @@ module Legion
             }
             source[:id] = chunk[:id] if chunk[:id]
             source[:citations] = chunk[:citations] if chunk[:citations]&.any?
+            if chunk_context(chunk)[:manifest_id] && source[:source_file].is_a?(String)
+              label = ::File.basename(source[:source_file])
+              source[:source_label] = label if Legion::Extensions::Knowledge::Helpers::CorpusReceipts.label?(value: label)
+            end
             source.merge(chunk_context(chunk).slice(:document_id, :revision, :section_index, :source_format, :source_origin))
           end
           private_class_method :format_source

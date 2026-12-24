@@ -211,12 +211,12 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
       expect(monitor.monitor_status(**scope)).to include(total_monitors: 1, total_files: 1)
       expect(ingest.scan_corpus(path: directory, **scope)).to include(success: true, file_count: 1)
       expect(ingest.ingest_file(file_path: path, **scope)).to include(success: true, chunks_created: 1)
-      expect(ingest.ingest_corpus(path: directory, **scope)).to include(success: true, files_added: 1)
+      expect(ingest.ingest_corpus(path: directory, **scope)).to include(success: true, files_added: 0)
       expect(ingest.ingest_corpus(scheduled: true)).to include(success: true, files_added: 0, monitors_processed: 1)
       expect(maintenance.health(path: directory, **scope)[:local]).to include(manifest_exists: true)
       expect(maintenance.cleanup_orphans(path: directory, **scope)).to include(success: true, archived: 0)
       expect(monitor.remove_monitor(identifier: directory, **scope)).to include(success: true)
-      expect(writes.size).to eq(2)
+      expect(writes.size).to eq(1)
       expect(writes).to all(include(access_scope: 'private', identity_principal_id: 92, identity_id: 73, identity_canonical_name: 'reader'))
     end
   end
@@ -256,6 +256,7 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
     let(:file_a) { File.join(first, 'alpha.md') }
     let(:file_b) { File.join(second, 'beta.md') }
     let(:pending) { [] }
+    let(:legacy) { false }
 
     before do
       process_identity[:db_principal_id] = 82
@@ -267,13 +268,232 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
         next({ success: true, mode: :async }) if pending.include?(payload[:content])
 
         row = payload.slice(:content, :content_type, :content_hash, :source_agent, :source_channel, :identity_principal_id, :access_scope)
-        entry = entries.create(**row, status: 'confirmed', source_context: Legion::JSON.dump(payload[:context]))
+        entry = entries.create(**row, status: 'confirmed', is_latest: legacy || payload.fetch(:is_latest, true),
+                                      source_context: Legion::JSON.dump(payload[:context]))
         { success: true, entry_id: entry.id }
       end
-      allow(writer).to receive(:retrieve_relevant) do |requesting_principal_id:, **|
-        results = entries.where(identity_principal_id: requesting_principal_id).order(:id)
-                         .map { |entry| entry.values.slice(:id, :content, :source_agent) }
+      allow(writer).to receive(:retrieve_relevant) do |requesting_principal_id:, limit:, entry_ids: nil, **|
+        rows = entries.where(identity_principal_id: requesting_principal_id).exclude(status: 'archived').order(:id)
+        rows = rows.where(is_latest: true) unless legacy
+        rows = rows.where(id: entry_ids) if entry_ids && !legacy
+        results = rows.limit(limit).map { |entry| entry.values.slice(:id, :content, :source_agent) }
         { success: true, entries: results }
+      end
+    end
+
+    it 'returns the replacement at top one while retaining evidence and repairing an interrupted visibility change' do
+      process_identity[:db_principal_id] = 83
+      Legion::Settings[:extensions][:knowledge][:monitors] = [first]
+      File.write(file_a, "# Notes\nCopper nozzle")
+      expect(ingest.ingest_corpus).to include(success: true)
+      old = query.retrieve(question: 'nozzle', top_k: 1)[:sources].first
+      original = entries[old[:id]].values
+      File.write(file_a, "# Notes\nSilver nozzle")
+      expect(ingest.ingest_corpus(path: first)).to include(success: true, files_changed: 1)
+      current = query.retrieve(question: 'nozzle', top_k: 1)[:sources]
+      expect(current).to contain_exactly(include(content: 'Silver nozzle', source_label: 'alpha.md', document_id: old[:document_id]))
+      expect(current.first[:revision]).not_to eq(old[:revision])
+      expect(entries[old[:id]].values).to eq(original.merge(is_latest: false))
+
+      entries.where(id: old[:id]).update(is_latest: true)
+      entries.where(id: current.first[:id]).update(is_latest: false)
+      expect(ingest).not_to receive(:llm_embed_batch)
+      expect(ingest.ingest_corpus(path: first)).to include(success: true, files_changed: 0)
+      expect(query.retrieve(question: 'nozzle', top_k: 1)[:sources]).to eq(current)
+      File.write(file_a, "# Notes\nCopper nozzle")
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_skipped: 1)
+      expect(query.retrieve(question: 'nozzle', top_k: 1)[:sources]).to eq([old])
+    end
+
+    it 'retains the prior receipt if a database update fails and retries without re-embedding' do
+      process_identity[:db_principal_id] = 84
+      Legion::Settings[:extensions][:knowledge][:monitors] = [first]
+      File.write(file_a, "# Notes\nFirst publication")
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+      old = store.load(corpus_path: first, strict: true)
+      File.write(file_a, "# Notes\nSecond publication")
+      versions = Legion::Extensions::Knowledge::Helpers::CorpusVersions
+      publication = versions.new(root: first, owner: resolver.current)
+      allow(versions).to receive(:new).and_return(publication)
+      allow(publication).to receive(:mark).and_wrap_original do |original, **options|
+        raise Sequel::DatabaseError, 'fixture interrupted' unless options[:latest]
+
+        original.call(**options)
+      end
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: false, error: :manifest_write_failed)
+      expect(store.load(corpus_path: first, strict: true)).to eq(old)
+      expect(query.retrieve(question: 'publication')[:sources]).to contain_exactly(include(content: 'First publication'))
+
+      allow(publication).to receive(:mark).and_call_original
+      expect(ingest).not_to receive(:llm_embed_batch)
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_skipped: 1)
+      expect(query.retrieve(question: 'publication')[:sources]).to contain_exactly(include(content: 'Second publication'))
+    end
+
+    it 'uses the receipt IDs for new and unchanged files without searching historical source paths' do
+      process_identity[:db_principal_id] = 93
+      Legion::Settings[:extensions][:knowledge][:monitors] = [first]
+      queries = []
+      logger = spy('database queries')
+      allow(logger).to receive(:info) { |statement| queries << statement if statement.include?('SELECT') }
+      entries.db.loggers << logger
+      expect(Legion::Extensions::Knowledge::Helpers::CorpusReceipts).not_to receive(:new)
+      File.write(file_a, 'First new file')
+      expect(ingest.ingest_corpus(path: first)).to include(success: true, files_added: 1)
+      File.write(File.join(first, 'other.md'), 'Second new file')
+      expect(ingest.ingest_corpus(path: first)).to include(success: true, files_added: 1)
+      expect(ingest.ingest_corpus(path: first)).to include(success: true, files_added: 0)
+      expect(queries).not_to be_empty
+      expect(queries.join).not_to include('source_file')
+    ensure
+      entries.db.loggers.delete(logger)
+    end
+
+    it 'keeps the previous successful revision when the monitor stops after the last write' do
+      process_identity[:db_principal_id] = 87
+      settings = Legion::Settings[:extensions][:knowledge]
+      settings[:monitors] = [first]
+      File.write(file_a, "# Notes\nStill current")
+      expect(ingest.ingest_corpus(scheduled: true)).to include(success: true)
+      prior = store.load(corpus_path: first, strict: true)
+      File.write(file_a, "# Notes\nNot yet accepted")
+      allow(writer).to receive(:handle_ingest) do |**payload|
+        row = payload.slice(:content, :content_type, :content_hash, :source_agent, :source_channel, :identity_principal_id, :access_scope, :is_latest)
+        staged = entries.create(**row, status: 'candidate', source_context: Legion::JSON.dump(payload[:context]))
+        settings[:monitors] = []
+        { success: true, entry_id: staged.id }
+      end
+      expect(ingest.ingest_corpus(scheduled: true)).to include(success: false, error: :stopping)
+      expect(store.load(corpus_path: first, strict: true)).to eq(prior)
+      expect(query.retrieve(question: 'notes')[:sources]).to contain_exactly(include(content: 'Still current'))
+    end
+
+    it 'refuses to hide the last known source when a replacement receipt points to an unrelated entry' do
+      process_identity[:db_principal_id] = 88
+      File.write(file_a, "# Notes\nVerified")
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+      other = document(index: 0, owner: 98, text: 'Unrelated')
+      File.write(file_a, "# Notes\nNew document")
+      allow(writer).to receive(:handle_ingest).and_return(success: true, entry_id: other.id)
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: false, error: :manifest_write_failed)
+      expect(other.refresh.is_latest).to be(true)
+      expect(query.retrieve(question: 'notes')[:sources]).to contain_exactly(include(content: 'Verified'))
+    end
+
+    it 'resolves exact source labels before ranking and rechecks each citation against the authenticated owner' do
+      process_identity[:db_principal_id] = 85
+      allow(Legion::Identity::Process).to receive(:kind).and_return(:human)
+      allow(Legion::Identity::Process).to receive(:source).and_return(:local)
+      local = request_class.new(:human, :system, 'system:reader', 'reader').freeze
+      File.write(file_a, "# Notes\nHigher ranked\n# Terms\nShared fact")
+      File.write(file_b, "# Notes\nShared fact")
+      expect(ingest.ingest_corpus).to include(success: true, chunks_skipped: 1)
+      selection = { question: 'notes', source_labels: ['beta.md'], top_k: 1, request_identity: local }
+      selected = query.retrieve(**selection)[:sources]
+      expect(selected).to contain_exactly(include(content: 'Shared fact', source_label: 'beta.md', source_file: file_b))
+      source = selected.first
+      receipt = source.slice(:id, :source_label, :document_id, :revision).merge(digest: Digest::SHA256.hexdigest(source[:content]))
+      verifier = Legion::Extensions::Knowledge::Helpers::CorpusReceipts
+      expect(verifier.current_sources?(request_identity: local, sources: [receipt])).to be(true)
+      expect(verifier.current_sources?(request_identity: nil, sources: [receipt])).to be(false)
+      expect(verifier.current_sources?(sources: [receipt])).to be(false)
+      expect(verifier.current_sources?(request_identity: local, sources: [])).to be(false)
+      expect(verifier.current_sources?(request_identity: local, sources: [receipt] * 9)).to be(false)
+      %i[digest document_id revision source_label].each do |key|
+        expect(verifier.current_sources?(request_identity: local, sources: [receipt, receipt.merge(key => '9' * 64)])).to be(false)
+      end
+      expect(query.retrieve(**selection, source_labels: ['BETA.md'])[:sources]).to be_empty
+      expect(query.retrieve(**selection, source_labels: [file_b])[:sources]).to be_empty
+      File.write(file_b, "# Notes\nShared fact\n# Terms\nRevised")
+      expect(ingest.ingest_corpus(path: second)).to include(success: true)
+      expect(verifier.current_sources?(request_identity: local, sources: [receipt])).to be(false)
+      expect(query.retrieve(**selection)[:sources].first[:id]).to eq(receipt[:id])
+    end
+
+    it 'does not broaden an invalid, oversized or unavailable filename lookup into other retrieval or synthesis' do
+      process_identity[:db_principal_id] = 89
+      File.write(file_a, "# Notes\nOne\n# Terms\nTwo")
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+      expect(writer).not_to receive(:retrieve_relevant)
+      expect(query).not_to receive(:synthesize_answer)
+      Legion::Settings[:extensions][:knowledge][:query][:source_label_limit] = 1
+      expect(query.query(question: 'notes', source_labels: %w[alpha.md beta.md])[:sources]).to be_empty
+      [['../alpha.md'], ['a\\b.md'], ["note\nfile.md"], ['x' * 256], [], ['alpha.md'] * 9, ['missing.md']].each do |labels|
+        expect(query.query(question: 'notes', source_labels: labels)[:sources]).to be_empty
+      end
+      Legion::Settings[:extensions][:knowledge][:query][:source_entry_limit] = 1
+      expect(query.query(question: 'notes', source_labels: ['alpha.md'])[:sources]).to be_empty
+      Legion::Settings[:extensions][:knowledge][:query][:source_entry_limit] = 0
+      expect { query.retrieve(question: 'notes', source_labels: ['alpha.md']) }.to raise_error(ArgumentError, /source_entry_limit/)
+    end
+
+    it 'checks every authenticated source and UTF-8 byte range before yielding any requested excerpts' do
+      process_identity[:db_principal_id] = 91
+      allow(Legion::Identity::Process).to receive(:kind).and_return(:human)
+      allow(Legion::Identity::Process).to receive(:source).and_return(:local)
+      local = request_class.new(:human, :system, 'system:reader', 'reader').freeze
+      verifier = Legion::Extensions::Knowledge::Helpers::CorpusReceipts
+      text = "Café opens at dawn. Grow 🌱 seedlings. #{'x' * 241}"
+      File.write(file_a, "# Garden\n#{text}")
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+      source = query.retrieve(question: 'garden', request_identity: local)[:sources].first
+      receipt = source.slice(:id, :source_label, :document_id, :revision).merge(digest: Digest::SHA256.hexdigest(text))
+      quotes = ['🌱 seedlings', 'opens at dawn']
+      spans = quotes.map do |quote|
+        { id: source[:id], offset: text.b.index(quote.b), length: quote.bytesize, digest: Digest::SHA256.hexdigest(quote) }
+      end
+      options = { sources: [receipt], request_identity: local }
+      expect(writer).not_to receive(:retrieve_relevant)
+      yielded = []
+      expect(verifier.current_sources?(**options) { |values| yielded << values }).to be(true)
+      expect(yielded).to be_empty
+      expect(verifier.current_sources?(**options, spans: spans) { |values| yielded << values }).to be(true)
+      expect(yielded).to eq([quotes])
+      invalid = spans.first
+      partial = text.byteslice(invalid[:offset], 1)
+      long = 'x' * 241
+      [{ id: 0 }, { offset: -1 }, { offset: text.bytesize }, { length: 0 }, { length: 2.0 }, { digest: '0' * 64 },
+       { length: 1, digest: Digest::SHA256.hexdigest(partial) },
+       { offset: text.b.index(long), length: long.bytesize, digest: Digest::SHA256.hexdigest(long) }].each do |bad|
+        ranges = [spans.last, invalid.merge(bad)]
+        expect(verifier.current_sources?(**options, spans: ranges) { |values| yielded << values }).to be(false)
+      end
+      expect(verifier.current_sources?(sources: [receipt], request_identity: nil, spans: spans) { |values| yielded << values }).to be(false)
+      Legion::Settings[:extensions][:knowledge][:query][:source_label_limit] = 1
+      expect(verifier.current_sources?(**options, spans: spans) { |values| yielded << values }).to be(false)
+      expect(yielded).to eq([quotes])
+    end
+
+    context 'with an older Apollo service' do
+      let(:legacy) { true }
+
+      it 'fills top one after receipt filtering without making additional retrieval calls' do
+        process_identity[:db_principal_id] = 86
+        stub_const('Legion::Extensions::Apollo::VERSION', '0.4.55')
+        Legion::Settings[:extensions][:knowledge][:monitors] = []
+        %w[copper bronze silver].each do |metal|
+          File.write(file_a, "# Notes\n#{metal} nozzle")
+          expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+        end
+        expect(query.retrieve(question: 'nozzle', top_k: 1)[:sources]).to contain_exactly(include(content: 'silver nozzle'))
+        expect(writer).to have_received(:retrieve_relevant).with(hash_including(limit: 3)).once
+      end
+
+      it 'allows for higher ranked writes that the old service could not stage' do
+        process_identity[:db_principal_id] = 90
+        stub_const('Legion::Extensions::Apollo::VERSION', '0.4.51')
+        Legion::Settings[:extensions][:knowledge][:monitors] = []
+        File.write(file_a, "# Notes\nLast complete")
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+        File.write(file_a, "# Notes\nPartial\n# Terms\nPending")
+        pending << 'Pending'
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: false)
+        allow(writer).to receive(:retrieve_relevant) do |requesting_principal_id:, limit:, **|
+          rows = entries.where(identity_principal_id: requesting_principal_id).reverse_order(:id).limit(limit)
+          { success: true, entries: rows.map { |entry| entry.values.slice(:id, :content, :source_agent) } }
+        end
+        expect(query.retrieve(question: 'notes', top_k: 1)[:sources]).to contain_exactly(include(content: 'Last complete'))
+        expect(writer).to have_received(:retrieve_relevant).with(hash_including(limit: 2)).once
       end
     end
 

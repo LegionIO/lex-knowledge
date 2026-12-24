@@ -11,6 +11,11 @@ module Legion
       MAX_APPROVED_SOURCES = 8
       MAX_APPROVALS = 128
       MAX_APPROVED_BYTES = 256 * 1024
+      MAX_SOURCE_ENTRIES = 2048
+      # Executive's source receipts permit up to eight documents and its
+      # quotation contract preserves at most 240 characters per excerpt.
+      MAX_SOURCE_LABELS = 8
+      MAX_EXCERPT_CHARACTERS = 240
 
       def self.default_settings(**)
         {
@@ -30,9 +35,11 @@ module Legion
             chars_per_token: 4
           },
           query:                 {
-            top_k:           5,
-            neighbor_radius: 1,
-            manifest_limit:  16
+            top_k:              5,
+            neighbor_radius:    1,
+            manifest_limit:     16,
+            source_label_limit: MAX_SOURCE_LABELS,
+            source_entry_limit: MAX_SOURCE_ENTRIES
           },
           ingest:                {
             batch_size:           32,

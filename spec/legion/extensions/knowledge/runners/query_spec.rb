@@ -12,6 +12,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
         expect(inputs).to include(type: 'object', additionalProperties: false, required: ['question'])
         properties = {
           question: { type: 'string', minLength: 1 }, top_k: { type: 'integer', minimum: 1 },
+          source_labels: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 255 } },
           expand_neighbors: { type: 'boolean' }, neighbor_radius: { type: 'integer', minimum: 0 }
         }
         properties[:synthesize] = { type: 'boolean' } if operation == :query

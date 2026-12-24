@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/data'
 require 'legion/data/extract/handlers/docx'
 require 'legion/data/extract/handlers/pdf'
@@ -13,6 +14,24 @@ module Legion
           extend Legion::Logging::Helper
 
           module_function
+
+          # An explicit import fingerprints just this one regular file, using
+          # the same restrictions as extraction. It never lists its directory.
+          def file_entry(file_path:, **)
+            return unless %w[.md .txt .docx .pdf].include?(::File.extname(file_path).downcase)
+            return if restricted_source?(file_path: file_path)
+
+            ::File.open(file_path, ::File::RDONLY | ::File::NOFOLLOW | ::File::NONBLOCK) do |input|
+              stat = input.stat
+              next unless stat.file? && stat.nlink == 1
+
+              digest = ::Digest::SHA256.new
+              while (block = input.read(65_536))
+                digest << block
+              end
+              { path: file_path, sha256: digest.hexdigest, size: stat.size, mtime: stat.mtime }
+            end
+          end
 
           def parse(file_path:, **)
             if restricted_source?(file_path: file_path)

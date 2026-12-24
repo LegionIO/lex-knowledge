@@ -97,6 +97,23 @@ synthesis. An `unavailable` search means the optional Apollo plugin was
 absent. The outer `success` field retains its existing meaning for callers
 that handle an empty result. Only matching passages count as evidence.
 
+To search specific documents, pass `source_labels` to either tool. The
+example below selects the current indexed copy of a garden guide.
+
+```json
+{ "question": "Which nozzle waters the west bed?", "top_k": 1, "source_labels": ["garden.md"] }
+```
+
+Use one to eight exact, case-sensitive basenames of up to 255 UTF-8 bytes
+each. The schema advertises the eight-item ceiling. Lower
+`query.source_label_limit` to enforce a smaller batch at runtime. Paths
+and control characters are invalid. The lookup checks the
+authenticated owner's completed receipts and never opens source files.
+Two directories can contain the same basename. Use the returned
+`document_id` and `revision` to distinguish them. A missing label or an
+exceeded manifest or entry limit yields no evidence. A scoped query skips
+synthesis when no matching passage survives.
+
 ## Local reference evidence
 
 Use the stateless matcher with one frozen revision approved through
@@ -220,6 +237,8 @@ extensions:
       top_k: 5
       neighbor_radius: 1
       manifest_limit: 16
+      source_label_limit: 8
+      source_entry_limit: 2048
 ```
 
 ### Watching directories
@@ -265,6 +284,11 @@ path-based scans of that root. Additional file filters can narrow the list.
 Each directory and principal has a separate checkpoint under
 `manifest_directory`. Scans leave
 offline directories alone.
+
+Starting with 0.6.29, an explicit `ingest_file` updates one receipt in the
+nearest configured monitor's checkpoint, or in its parent directory's
+checkpoint when no monitor covers it. It inspects only the requested file.
+The next directory scan can reuse its digest and confirmed chunk IDs.
 
 In 0.6.27 and later, `exclude` defaults to `[]`. Patterns match without
 regard to case. A name such as `drafts` or `*.local.md` matches anywhere in
@@ -382,14 +406,45 @@ chunks from the same section and revision. Knowledge uses
 The channel and chunk coordinates identify documents even when Apollo stores
 their content type as an observation.
 
-For newly indexed files, the owner manifest supplies each current citation
+For newly indexed files the owner manifest supplies each current citation,
 even when two documents share one stored chunk. Queries read the original
 manifest and configured sibling manifests, up to `query.manifest_limit`
 roots per source. They never walk those directories. Old rows without
-receipt metadata retain their available source coordinates. A missing or
-superseded receipt can leave fewer than `top_k` results. This visibility
-check applies to Knowledge queries. Other Apollo clients have their own
-selection policies.
+receipts keep their available coordinates for ordinary queries.
+
+Use Apollo 0.4.57 or later for revision filtering in both tools. New file
+chunks stay staged until the receipt is saved. Knowledge marks the visible
+revision current and retains superseded evidence. A chunk cited by another
+completed file stays available. Repeating the scan reconciles visibility
+for the inspected files without requesting another embedding. A failed
+publication conditionally restores the previous receipt without overwriting
+a newer scan. A new page updates only its accepted IDs. Unchanged files
+check those IDs for interrupted writes. Use a full reindex to reconcile
+historical rows created before the service started tracking revisions.
+
+Older Apollo services can still rank historical data. Knowledge makes one
+lookup with room for older candidates and checks the returned citations
+before taking `top_k`. This fallback can return fewer results and does not
+change older Apollo clients' own searches. Set `query.source_entry_limit`
+from 1 to 2048 to bound additional legacy candidates and the distinct entry
+IDs considered for an explicit filename filter.
+
+For an in-process freshness check, pass a frozen middleware identity to
+`Legion::Extensions::Knowledge::Helpers::CorpusReceipts.current_sources?`
+as `request_identity:`. Supply `sources:` as one to eight hashes with
+`id`, `source_label`, `document_id`, `revision` and `digest`. The digest is
+the lowercase SHA-256 hex digest of the full chunk content. The result is
+true only if every citation still matches an authorized indexed revision.
+Omitted or nil identity returns false. This check does no inference, returns
+no text or paths and grants no separate approval to use a local reference.
+
+For pending private draft verification, a trusted host may pass `spans:`
+and a block to the same check. Each span carries the source `id`, a
+zero-based UTF-8 byte `offset`, byte `length` and the excerpt's SHA-256
+`digest`. Only after all full sources and spans pass does the block receive
+the ordered excerpts. Each excerpt must contain 1 to 240 complete Unicode
+characters. Both the source and span counts must fit `query.source_label_limit`
+(1 to 8). Keep excerpts transient and private. No block runs on a mismatch.
 
 Filtering and answer synthesis identify themselves as system work.
 Retrieval metrics stay in the query response. Only an explicit rating

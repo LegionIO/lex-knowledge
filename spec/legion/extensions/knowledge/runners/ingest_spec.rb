@@ -134,8 +134,12 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
     let(:dataset) { double('scoped entries') }
     let(:queries) { [] }
+    let(:document) { File.join(Legion::Settings[:extensions][:knowledge][:manifest_directory], 'test.md') }
 
     before do
+      File.write(document, 'test document')
+      publication = instance_double(Legion::Extensions::Knowledge::Helpers::CorpusVersions, publish: true)
+      allow(Legion::Extensions::Knowledge::Helpers::CorpusVersions).to receive(:new).and_return(publication)
       allow(Legion::Extensions::Knowledge::Helpers::Parser).to receive(:parse).and_return([{ content: 'parsed' }])
       allow(Legion::Extensions::Knowledge::Helpers::Chunker).to receive(:chunk).and_return(chunks)
       allow(Legion::Data).to receive(:connected?).and_return(true)
@@ -147,12 +151,13 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
         dataset
       end
       allow(dataset).to receive(:exclude).with(status: 'archived').and_return(dataset)
-      allow(dataset).to receive(:select_map).with(:content_hash) { queries.last & ['b'] }
+      allow(dataset).to receive(:where).and_return(dataset)
+      allow(dataset).to receive(:select_map).with(%i[content_hash id]) { (queries.last & ['b']).map { |digest| [digest, 77] } }
     end
 
     def run_batches(**)
       Legion::Settings.with_overlay(extensions: { knowledge: { ingest: { batch_size: 2, embedding_dimensions: 3 } } }) do
-        described_class.ingest_file(file_path: '/docs/test.md', **)
+        described_class.ingest_file(file_path: document, **)
       end
     end
 
@@ -177,14 +182,14 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'does no embedding when all chunks exist' do
-      allow(dataset).to receive(:select_map) { queries.last }
+      allow(dataset).to receive(:select_map) { queries.last.map.with_index { |digest, index| [digest, index + 1] } }
       expect(described_class).not_to receive(:llm_embed_batch)
       expect(described_class.log).not_to receive(:unknown)
       expect(run_batches).to include(chunks_skipped: 5, success: true)
     end
 
     it 'skips known digests padded by the PostgreSQL CHAR column on retry' do
-      allow(dataset).to receive(:select_map) { queries.last.map { |digest| digest.ljust(64) } }
+      allow(dataset).to receive(:select_map) { queries.last.map.with_index { |digest, index| [digest.ljust(64), index + 1] } }
       expect(described_class).not_to receive(:llm_embed_batch)
       expect(run_batches).to include(chunks_skipped: 5, chunks_created: 0, success: true)
       expect(writes).to be_empty
@@ -281,7 +286,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
     end
 
     it 'accepts filter false on the public single-file ingest runner' do
-      allow(described_class).to receive(:process_file)
+      allow(described_class).to receive(:process_single_file)
         .with(file_path: '/tmp/a.md', owner: owner, dry_run: false, force: false, filter: false)
         .and_return({ created: 1, skipped: 0, updated: 0 })
 
