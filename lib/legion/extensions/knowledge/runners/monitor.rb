@@ -132,7 +132,7 @@ module Legion
               total_files = 0
               failed = 0
               monitors.each do |monitor|
-                scan = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**monitor.slice(:path, :extensions).compact)
+                scan = Legion::Extensions::Knowledge::Helpers::Manifest.scan(**monitor.slice(:path, :extensions, :exclude))
                 total_files += scan.size
               rescue IOError, SystemCallError => e
                 failed += 1

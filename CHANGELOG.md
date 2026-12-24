@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.27] - 2026-12-24
+
+### Added
+- Give each monitor an optional `exclude` list for file names and relative paths. Skip matching directories before opening them and files before hashing, parsing or embedding.
+
+### Fixed
+- Apply the monitor’s extension and exclusion rules to watcher runs, status and health checks. Keep previous checkpoints when a narrower filter omits a file.
+
 ## [0.6.26] - 2026-12-23
 
 ### Fixed

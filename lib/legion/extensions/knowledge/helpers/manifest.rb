@@ -10,12 +10,15 @@ module Legion
           extend Legion::Logging::Helper
           extend Legion::Settings::Helper
 
+          MATCH_FLAGS = ::File::FNM_PATHNAME | ::File::FNM_CASEFOLD
+          private_constant :MATCH_FLAGS
+
           module_function
 
-          def scan(path:, extensions: settings[:scan_extensions], expected_root: nil, **, &)
+          def scan(path:, extensions: nil, exclude: [], expected_root: nil, **, &)
             results = []
-            suffixes = extensions.map { |extension| ".#{extension.to_s.strip.delete_prefix('.').downcase}" }
-            walk(path, suffixes, results, strict: !expected_root.nil?, &)
+            filters = scan_filters(path: path, extensions: extensions, exclude: exclude)
+            walk(path, filters, results, strict: !expected_root.nil?, &)
             log.debug { "action=walk_corpus files=#{results.size} strict=#{!expected_root.nil?}" }
             return results unless expected_root
 
@@ -42,8 +45,14 @@ module Legion
             prefix = ::File.join(::File.expand_path(root), '')
             return false unless file.start_with?(prefix)
 
+            filters = scan_filters(path: root, **)
+            return false unless filters[:extensions].include?(::File.extname(file).downcase)
+
+            parts = file.delete_prefix(prefix).split(::File::SEPARATOR)
+            return false if parts.each_index.any? { |index| excluded?(relative: parts[0..index].join('/'), filters: filters) }
+
             directory = root
-            file.delete_prefix(prefix).split(::File::SEPARATOR).each do |part|
+            parts.each do |part|
               entry = ::File.join(directory, part)
               return false if part.start_with?('.') || ::File.symlink?(entry)
               return !::Dir.each_child(directory).include?(part) unless ::File.exist?(entry)
@@ -54,20 +63,62 @@ module Legion
             false
           end
 
-          def walk(entry, extensions, results, strict:, &)
+          # Health and reindex operations can supply only a path. Keep the same
+          # monitor limits when the actor's full configuration is absent.
+          def scan_filters(path:, extensions: nil, exclude: [], **)
+            root = ::File.expand_path(path)
+            monitor = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.find { |item| item[:path] == root } || {}
+            types = [extensions, monitor[:extensions]].compact.uniq
+            types << settings[:scan_extensions] if types.empty?
+            suffixes = types.map { |list| list.map { |ext| ".#{ext.to_s.strip.delete_prefix('.').downcase}" } }.reduce(:&)
+            configured = monitor.fetch(:exclude, [])
+            unless valid_patterns?(list: configured) && valid_patterns?(list: exclude)
+              raise ArgumentError, 'monitor exclude must be an array of relative patterns'
+            end
+
+            paths, names = (configured | exclude).partition { |pattern| pattern.include?('/') }
+            { prefix: ::File.join(path, ''), extensions: suffixes, names: names, paths: paths.map { |pattern| pattern.delete_suffix('/**') } }
+          end
+          private_class_method :scan_filters
+
+          def valid_patterns?(list:, **)
+            list.is_a?(Array) && list.all? do |pattern|
+              pattern.is_a?(String) && pattern.valid_encoding? && !pattern.strip.empty? && !pattern.include?("\0") &&
+                pattern.split('/', -1).none? { |part| part.empty? || part == '.' || part == '..' }
+            end
+          end
+          private_class_method :valid_patterns?
+
+          def excluded?(relative:, filters:, **)
+            return false if filters[:names].empty? && filters[:paths].empty?
+
+            name = ::File.basename(relative)
+            filters[:names].any? { |pattern| ::File.fnmatch?(pattern, name, MATCH_FLAGS) } ||
+              filters[:paths].any? { |pattern| ::File.fnmatch?(pattern, relative, MATCH_FLAGS) }
+          end
+          private_class_method :excluded?
+
+          def eligible_file?(path:, extensions:, **)
+            suffix = ::File.extname(path).downcase
+            return false unless extensions.include?(suffix)
+            # Word writes a non-document owner file beside an open document.
+            return false if suffix == '.docx' && ::File.basename(path).start_with?('~$')
+
+            stat = ::File.lstat(path)
+            stat.file? && stat.nlink == 1
+          end
+          private_class_method :eligible_file?
+
+          def walk(entry, filters, results, strict:, &)
             yield if block_given?
             basename = ::File.basename(entry)
             return if basename.start_with?('.') || ::File.symlink?(entry)
+            return if entry.start_with?(filters[:prefix]) && excluded?(relative: entry.delete_prefix(filters[:prefix]), filters: filters)
 
             ::File.lstat(entry) if strict
             if ::File.directory?(entry)
-              ::Dir.children(entry).each { |c| walk(::File.join(entry, c), extensions, results, strict: strict, &) }
-            elsif ::File.file?(entry) && extensions.include?(::File.extname(entry).downcase)
-              return unless ::File.lstat(entry).nlink == 1
-
-              # Word writes a non-document owner file beside an open document.
-              return if basename.start_with?('~$') && ::File.extname(basename).casecmp?('.docx')
-
+              ::Dir.children(entry).each { |c| walk(::File.join(entry, c), filters, results, strict: strict, &) }
+            elsif eligible_file?(path: entry, extensions: filters[:extensions])
               yield :hash if block_given?
               results << build_entry(entry)
             end

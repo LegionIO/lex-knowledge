@@ -36,6 +36,31 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
       end
     end
 
+    it 'prunes matching names anywhere and matches paths relative to the monitored directory before reading' do
+      Dir.mktmpdir do |root|
+        %w[guides/Restricted manuals/old guides/old].each { |subdir| FileUtils.mkdir_p(File.join(root, subdir)) }
+        %w[guides/Restricted/one.md manuals/old/two.md guides/old/visible.MD guides/hide.draft.md].each do |path|
+          File.write(File.join(root, path), 'fixture')
+        end
+        allow(Dir).to receive(:children).and_call_original
+        expect(Dir).not_to receive(:children).with(File.join(root, 'guides/Restricted'))
+        expect(Dir).not_to receive(:children).with(File.join(root, 'manuals/old'))
+        expect(manifest).to receive(:build_entry).with(File.join(root, 'guides/old/visible.MD')).once.and_call_original
+        entries = manifest.scan(path: root, exclude: ['restricted', 'MANUALS/old/**', '*.draft.md'])
+        expect(entries.map { |file| file[:path] }).to eq([File.join(root, 'guides/old/visible.MD')])
+      end
+    end
+
+    it 'refuses malformed exclusion lists before opening the directory' do
+      Dir.mktmpdir do |root|
+        allow(Dir).to receive(:children).and_call_original
+        expect(Dir).not_to receive(:children).with(root)
+        [nil, 'private', [nil], [''], ['/outside'], ['../outside']].each do |exclude|
+          expect { manifest.scan(path: root, exclude: exclude) }.to raise_error(ArgumentError, /exclude/)
+        end
+      end
+    end
+
     it 'skips temporary Word owner files while retaining regular documents and other file types' do
       Dir.mktmpdir do |dir|
         %w[report.docx ~$report.docx ~$OTHER.DOCX ~$note.txt].each do |name|

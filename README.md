@@ -244,7 +244,7 @@ is unset, the watcher and maintenance timers dispatch no work.
     "knowledge": {
       "monitors": [
         "~/reference",
-        { "path": "~/notes", "extensions": [".md", ".txt"], "label": "notes" }
+        { "path": "~/notes", "extensions": [".md"], "exclude": ["drafts", "archive/private", "*.local.md"], "label": "notes" }
       ]
     }
   }
@@ -258,9 +258,24 @@ Legion Data extractors. Scans skip hidden entries, symbolic links, hard links an
 temporary Word owner files (`~$*.docx`).
 Use `scan_extensions` for unfiltered scans and `monitor_extensions` for
 directories registered through `add_monitor` without an explicit file list.
-A monitor’s own `extensions` list takes precedence. Each directory and
-principal has a separate checkpoint under `manifest_directory`. Scans leave
+A monitor’s own `extensions` list also applies to status, health and
+path-based scans of that root. Additional file filters can narrow the list.
+Each directory and principal has a separate checkpoint under
+`manifest_directory`. Scans leave
 offline directories alone.
+
+In 0.6.27 and later, `exclude` defaults to `[]`. Patterns match without
+regard to case. A name such as `drafts` or `*.local.md` matches anywhere in
+this monitor. A pattern with a slash, such as `archive/private`, matches
+relative to its root. A matching directory and its contents are skipped
+before the watcher lists the directory. Matching files are skipped before
+hashing or processing. This leaves earlier checkpoints and indexed content
+intact. Exclusions apply to corpus scans. They do not revoke existing
+approvals or block an explicit single-file import.
+
+Older watchers ignore `exclude`. Set `extensions.knowledge.min_version` to
+`"0.6.27"` and verify that version is loaded before enabling a monitor that
+depends on exclusions.
 
 Only a complete walk can establish that a source disappeared. A denied
 subtree, replaced mount point or corrupt checkpoint leaves the previous

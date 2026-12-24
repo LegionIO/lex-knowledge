@@ -419,6 +419,49 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest do
   end
 
   describe 'configured corpus monitors' do
+    it 'uses the same filtered Markdown files for the watcher, status and health, with private owner receipts' do
+      Dir.mktmpdir do |home|
+        root = File.join(home, 'docs')
+        FileUtils.mkdir_p(File.join(root, 'nested', 'restricted'))
+        File.write(File.join(root, 'nested', 'guide.MD'), "## Topic\n\nRead this paragraph.")
+        File.write(File.join(root, 'nested', 'restricted', 'note.md'), 'Never process')
+        File.write(File.join(root, 'cut.draft.md'), 'Never process')
+        File.write(File.join(root, 'other.txt'), 'Never process')
+        File.symlink(File.join(root, 'nested', 'restricted'), File.join(root, 'alias'))
+        File.link(File.join(root, 'other.txt'), File.join(root, 'linked.md'))
+        monitor = { path: '~/docs', extensions: ['.md'], exclude: %w[restricted *.draft.md] }
+        allow(File).to receive(:expand_path).and_call_original
+        allow(File).to receive(:expand_path).with('~/docs').and_return(root)
+        Legion::Settings.with_overlay(extensions: { knowledge: { monitors: [monitor] } }) do
+          watcher = Legion::Extensions::Knowledge::Actor::CorpusWatcher.allocate
+          maintenance = Legion::Extensions::Knowledge::Actor::MaintenanceRunner.allocate
+          expect(watcher.args[:monitors]).to eq([monitor.merge(path: root)])
+          expect(Legion::Extensions::Knowledge::Runners::Monitor.monitor_status).to include(total_files: 1)
+          expect(maintenance.runner_class.health(**maintenance.args).dig(:local, :file_count)).to eq(1)
+          expect(described_class.scan_corpus(path: root)[:file_count]).to eq(1)
+          expect(described_class.ingest_corpus(**watcher.args)).to include(success: true, files_scanned: 1, chunks_created: 1)
+          expect(described_class.ingest_corpus(**watcher.args)).to include(success: true, files_added: 0, files_changed: 0)
+        end
+        expect(described_class).to have_received(:llm_embed_batch).with(['Read this paragraph.'], dimensions: 1024, task: :document).once
+        expect(writes).to contain_exactly(include(**owner, content: 'Read this paragraph.'))
+      end
+    end
+
+    it 'does not retire or drop checkpoints for files outside a narrower monitor policy' do
+      Dir.mktmpdir do |root|
+        %w[kept.md old.txt team.md removed.md].each { |name| File.write(File.join(root, name), name) }
+        expect(described_class.ingest_corpus(path: root)).to include(success: true, files_added: 4)
+        %w[old.txt team.md removed.md].each { |name| File.delete(File.join(root, name)) }
+        monitor = { path: root, extensions: ['.md'], exclude: ['team.md'] }
+        result = described_class.ingest_corpus(monitors: [monitor])
+        expect(result).to include(success: true, files_scanned: 1, files_removed: 1)
+        rows = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(corpus_path: root)
+        expect(rows.map { |row| File.basename(row[:path]) }).to contain_exactly('kept.md', 'old.txt', 'team.md')
+        expect(writes.select { |payload| payload[:context][:retired] }.map { |payload| payload[:context][:source_file] })
+          .to eq([File.join(root, 'removed.md')])
+      end
+    end
+
     it 'does no work with an empty monitor list or unconfigured defaults' do
       expect(described_class.settings[:monitors]).to eq([])
       expect(Legion::Extensions::Knowledge::Helpers::Manifest).not_to receive(:scan)

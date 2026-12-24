@@ -111,7 +111,7 @@ module Legion
               end
             end
             delta = Legion::Extensions::Knowledge::Helpers::Manifest.diff(current: current, previous: force ? [] : previous)
-            completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path)
+            completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path, **scan_options)
             result = process_documents(current: current, delta: delta, completed: completed, owner: owner, root: path,
                                        dry_run: dry_run, force: force, filter: filter, watch: watch)
 
@@ -129,7 +129,7 @@ module Legion
             end
 
             outcome = finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous,
-                                    manifest: manifest, owner: owner, watch: watch)
+                                    manifest: manifest, owner: owner, watch: watch, **scan_options)
             log.info do
               "action=ingest_corpus status=#{outcome[:success] ? :completed : :incomplete} scanned=#{outcome[:files_scanned]} " \
                 "files_failed=#{outcome[:files_failed]} created=#{outcome[:chunks_created]} updated=#{outcome[:chunks_updated]} " \
@@ -176,7 +176,7 @@ module Legion
           end
           private_class_method :process_documents
 
-          def verified_checkpoints(previous:, current:, delta:, root:)
+          def verified_checkpoints(previous:, current:, delta:, root:, **scan_options)
             completed = previous.to_h { |entry| [entry[:path], entry] }
             # Upgrade an older checkpoint only after verifying that the
             # corresponding file is still present with the same digest.
@@ -187,7 +187,8 @@ module Legion
               completed[entry[:path]] = old.merge(root_key: entry[:root_key])
             end
             delta[:removed].select! do |file|
-              Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file, expected_root: completed.fetch(file)[:root_key])
+              Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file, expected_root: completed.fetch(file)[:root_key],
+                                                                        **scan_options)
             end
             completed
           end
@@ -208,11 +209,12 @@ module Legion
           end
           private_class_method :record_file!
 
-          def finalize_scan(result:, completed:, removed:, previous:, manifest:, owner:, watch: nil, **)
+          def finalize_scan(result:, completed:, removed:, previous:, manifest:, owner:, watch: nil, **scan_options)
             removed.each do |file_path|
               break unless result[:success] && wait_for_io(watch: watch)
 
-              if retire_file(file_path: file_path, owner: owner, watch: watch, root: manifest[:corpus_path], root_key: completed.fetch(file_path)[:root_key])
+              if retire_file(file_path: file_path, owner: owner, watch: watch, root: manifest[:corpus_path],
+                             root_key: completed.fetch(file_path)[:root_key], **scan_options)
                 completed.delete(file_path)
                 log.debug('action=retire_document status=confirmed')
               else
@@ -284,7 +286,7 @@ module Legion
               watch[:monitor] = monitor.merge(path: path) if watch
               result = ingest_corpus_path(
                 path: path, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch,
-                **monitor.slice(:extensions).compact
+                **monitor.slice(:extensions, :exclude)
               )
               total[:monitors_processed] += 1
               result.each { |key, count| total[key] += count if count.is_a?(Integer) && total.key?(key) }
@@ -692,11 +694,11 @@ module Legion
           end
           private_class_method :ingest_to_apollo
 
-          def retire_file(file_path:, owner:, root:, root_key:, watch: nil, **)
+          def retire_file(file_path:, owner:, root:, root_key:, watch: nil, **scan_options)
             content = "Retired document: #{::Digest::SHA256.hexdigest(file_path)}"
             embedding = batch_embed_chunks(chunks: [{ content: content }])[0]
             return false if !embedding || !wait_for_io(watch: watch)
-            return false unless Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file_path, expected_root: root_key)
+            return false unless Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file_path, expected_root: root_key, **scan_options)
             return false unless Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current == owner
 
             result = Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(
