@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/apollo'
 require 'legion/extensions/knowledge/helpers/corpus_identity'
 require 'legion/extensions/knowledge/helpers/corpus_receipts'
 require 'legion/extensions/knowledge/helpers/corpus_versions'
@@ -421,8 +422,9 @@ module Legion
           def process_file(file_path:, owner:, root: nil, entry: nil, isolated_manifest: false, **opts)
             log.debug('action=document status=started')
             sections = Legion::Extensions::Knowledge::Helpers::Parser.parse(file_path: file_path)
-            if sections.any? { |section| section[:error] }
-              log.warn('action=document status=failed reason=extraction_failed')
+            if (failure = sections.find { |section| section[:error] })
+              detail = ' detail=invalid_utf8' if failure[:error] == 'invalid_utf8'
+              log.warn { "action=document status=failed reason=extraction_failed#{detail}" }
               return { created: 0, skipped: 0, updated: 0, failed: 0, error: :extraction_failed }
             end
             if entry && !current_file?(entry: entry)
@@ -466,11 +468,27 @@ module Legion
             return total.merge(error: :stopping) if stopping?(watch: watch)
 
             chunks = Legion::Extensions::Knowledge::Helpers::Chunker.chunk(sections: sections)
+            # Check every occurrence before deduplication. Identical passages
+            # under different headings can carry different Apollo policy tags.
+            rejected = chunks.count { |chunk| Legion::Apollo::Helpers::GaiaState.restricted?(payload: apollo_payload(chunk: chunk, owner: owner)) }
+            return total.merge(error: :private_gaia_state, failed: rejected) if rejected.positive?
             return total.merge(created: chunks.length) if dry_run
 
+            process_batches(chunks: chunks, owner: owner, total: total, record: record, force: force, filter: filter, watch: watch)
+          rescue Sequel::Error => e
+            handle_exception(e, level: :warn, operation: 'knowledge.ingest.storage')
+            total.merge(error: :storage_unavailable)
+          rescue IOError, SystemCallError, Timeout::Error => e
+            handle_exception(e, level: :warn, operation: 'knowledge.ingest.process_sections')
+            total.merge(error: :ingest_failed)
+          end
+          private_class_method :process_sections
+
+          def process_batches(chunks:, owner:, total:, record:, force:, filter:, watch:, **)
             size = settings[:ingest][:batch_size]
             raise ArgumentError, 'ingest.batch_size must be a positive integer' unless size.is_a?(Integer) && size.positive?
 
+            stop_reasons = %i[stopping private_gaia_state]
             unique = chunks.uniq { |chunk| chunk[:content_hash] }
             receipts = {} if record
             total[:skipped] = chunks.size - unique.size
@@ -487,17 +505,11 @@ module Legion
               next if selected.empty?
 
               write_batch(chunks: selected, owner: owner, force: force, total: total, watch: watch, receipts: receipts)
-              break if total[:error] == :stopping
+              break if stop_reasons.include?(total[:error])
             end
             attach_receipt(total: total, chunks: chunks, receipts: receipts)
-          rescue Sequel::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.ingest.storage')
-            total.merge(error: :storage_unavailable)
-          rescue IOError, SystemCallError, Timeout::Error => e
-            handle_exception(e, level: :warn, operation: 'knowledge.ingest.process_sections')
-            total.merge(error: :ingest_failed)
           end
-          private_class_method :process_sections
+          private_class_method :process_batches
 
           def attach_receipt(total:, chunks:, receipts:)
             return total unless receipts && !total[:error]
@@ -532,6 +544,10 @@ module Legion
                 return total.merge!(error: :stopping) unless wait_for_io(watch: watch)
 
                 outcome = write_chunk(chunk: chunk, embedding: embedding, owner: owner, force: force, receipts: receipts)
+                if outcome == :private_gaia_state
+                  total[:failed] += 1
+                  return total.merge!(error: outcome)
+                end
                 total[outcome] += 1
                 total[:error] = :write_failed if outcome == :failed
               else
@@ -692,6 +708,8 @@ module Legion
 
           def write_chunk(chunk:, embedding:, owner:, force:, receipts: nil, **)
             result = ingest_to_apollo(chunk: chunk, embedding: embedding, owner: owner)
+            return :private_gaia_state if result.is_a?(Hash) && result[:error].to_s == 'private_gaia_state'
+
             unless persisted?(result: result)
               log.warn('action=apollo_write status=failed Apollo did not confirm persistence')
               return :failed
@@ -720,6 +738,14 @@ module Legion
               return { success: false, error: 'identity_required' }
             end
 
+            payload = apollo_payload(chunk: chunk, owner: owner)
+            Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(
+              **payload, embedding: embedding.fetch(:vector), embedding_provenance: embedding.fetch(:embedding_provenance)
+            )
+          end
+          private_class_method :ingest_to_apollo
+
+          def apollo_payload(chunk:, owner:, **)
             context = {
               source_file:  chunk[:source_file],
               heading:      chunk[:heading],
@@ -739,13 +765,10 @@ module Legion
               context:        context,
               metadata:       context
             }
-            payload[:embedding] = embedding.fetch(:vector)
-            payload[:embedding_provenance] = embedding.fetch(:embedding_provenance)
             payload[:is_latest] = false if context[:manifest_id]
-
-            Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(**payload, **owner)
+            payload.merge(owner)
           end
-          private_class_method :ingest_to_apollo
+          private_class_method :apollo_payload
 
           def retire_file(file_path:, owner:, root:, root_key:, watch: nil, **scan_options)
             content = "Retired document: #{::Digest::SHA256.hexdigest(file_path)}"

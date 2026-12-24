@@ -363,6 +363,18 @@ file stays pending for the next scan, which checks for chunks already stored.
 On shutdown, the active operation can finish and Knowledge saves progress
 for completed files before returning `error: :stopping`.
 
+Markdown and plain text must be valid UTF-8. Invalid bytes fail that file
+with `extraction_failed` and a log detail of `invalid_utf8`. Correct the
+source encoding to retry it on a later pass.
+
+Starting with 0.6.31, Knowledge checks each passage against the Apollo
+client's private-state policy before deduplication, filtering or embedding.
+A heading is also an Apollo tag. If any passage is restricted, the revision
+fails with `private_gaia_state` before a model receives it, even when the
+same passage appears under an allowed heading. Apollo still applies its own
+checks on write. Neither failure replaces the previous receipt. The watcher
+continues to later files and checks pending revisions again on the next pass.
+
 Use only folders intended for ingestion. The configured embedding provider
 may receive document text, and Apollo may store searchable chunks.
 After changing the settings file, reload the daemon settings or restart the
@@ -480,6 +492,7 @@ verify all configured roots within the manifest limit.
 ## Dependencies
 
 - `legion-data` 1.11.8 or later and `legion-settings` 1.4.5 or later
+- `legion-apollo` 0.5.15 or later supplies the local policy check without starting the Apollo service
 - `legion-cache`, `legion-crypt`, `legion-json`, `legion-logging`, `legion-transport`, `docx` and `sequel`
 - `lex-apollo` (optional) provides chunk storage and vector retrieval
 - `legion-llm` (optional) provides embeddings, relevance filtering and answer synthesis

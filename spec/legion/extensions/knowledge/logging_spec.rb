@@ -158,6 +158,19 @@ RSpec.describe 'Knowledge operation logging' do
       expect(writes).to be_empty
     end
 
+    it 'reports malformed input and policy rejection without logging either source or calling a model' do
+      File.binwrite(source, "Private bytes\xFF")
+      expect(ingest.ingest_file(file_path: source)).to include(success: false, error: :extraction_failed)
+      restricted = File.join(@directory, 'chapter.md')
+      File.write(restricted, "# Partner\n#{text}")
+      expect(ingest.ingest_file(file_path: restricted)).to include(success: false, error: :private_gaia_state)
+      expect(messages).to include('action=document status=failed reason=extraction_failed detail=invalid_utf8',
+                                  'action=document status=failed reason=private_gaia_state failed=1')
+      [@directory, 'Private bytes', text, 'Partner'].each { |value| expect(messages.join).not_to include(value) }
+      expect(llm_calls).to be_empty
+      expect(writes).to be_empty
+    end
+
     it 'keeps caught exceptions on the native path and restores context on a propagated programming error' do
       failure = Timeout::Error.new('synthetic provider timeout')
       allow(ingest).to receive(:llm_embed_batch).and_raise(failure)

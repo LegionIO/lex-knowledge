@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.31] - 2026-12-24
+
+### Fixed
+- Check every passage against the public Apollo client policy before deduplication, filtering or embedding. A denied revision reports `private_gaia_state` and keeps the previous receipt. The watcher can continue to later files without sending the rejected revision to a model on each pass.
+- Report invalid UTF-8 in Markdown or plain text as a per-file extraction failure. Keep the previous revision until the source is corrected.
+
+### Changed
+- Require `legion-apollo` 0.5.15 or later for the policy check. The `lex-apollo` service remains optional for scans.
+
 ## [0.6.30] - 2026-12-24
 
 ### Fixed

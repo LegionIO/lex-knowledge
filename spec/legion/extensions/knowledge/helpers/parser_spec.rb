@@ -89,6 +89,16 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
   end
 
   describe '.parse' do
+    it 'rejects invalid UTF-8 in Markdown and text without replacing source bytes' do
+      Dir.mktmpdir do |dir|
+        %w[guide.md notes.txt].each do |name|
+          path = File.join(dir, name)
+          File.binwrite(path, "first line\n\xFF")
+          expect(parser.parse(file_path: path)).to eq([{ error: 'invalid_utf8' }])
+        end
+      end
+    end
+
     it 'dispatches .md files to parse_markdown' do
       Dir.mktmpdir do |dir|
         path = File.join(dir, 'doc.md')

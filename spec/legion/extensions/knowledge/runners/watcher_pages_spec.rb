@@ -129,6 +129,61 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'scheduled pages'
     expect(saved).to eq([second])
   end
 
+  it 'advances past malformed Markdown, keeps the last good revision and retries corrected bytes' do
+    first = write(name: 'a.md')
+    expect(page).to include(success: true, chunks_created: 1)
+    previous = store.load(corpus_path: root, strict: true).first
+    File.binwrite(first, "# Guide\ncaf\xE9\n")
+    second = write(name: 'b.md')
+    expect(page).to include(success: false, error: :extraction_failed, files_failed: 1, chunks_created: 0)
+    expect(store.load(corpus_path: root, strict: true)).to eq([previous])
+    expect(page).to include(success: true, files_added: 1, chunks_created: 1)
+    expect(saved).to contain_exactly(first, second)
+    File.write(first, "# Guide\ncafé\n")
+    expect(page).to include(success: true, files_changed: 1, chunks_created: 1)
+    expect(writes.map { |row| row[:content] }).to eq(['Fixture a.md', 'Fixture b.md', 'café'])
+  end
+
+  it 'checks every heading before deduplicating or sending any part of the revision to a model' do
+    first = write(name: 'a.md')
+    File.write(first, "# Guide\nSame text.\n# Partner\nSame text.\n")
+    settings[:ingest].merge!(filter_prompt: 'Classify', batch_size: 1)
+    expect(described_class).not_to receive(:llm_structured)
+    expect(described_class).not_to receive(:llm_embed_batch)
+    expect(described_class).not_to receive(:missing_chunks)
+    expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
+    2.times do
+      expect(page).to include(success: false, error: :private_gaia_state, files_failed: 1, chunks_failed: 1, chunks_created: 0)
+    end
+    expect(described_class.ingest_file(file_path: first, force: true)).to include(success: false, error: :private_gaia_state)
+    expect(saved).to be_empty
+  end
+
+  it 'leaves a refused revision pending, continues to other files and checks the next revision again' do
+    first = write(name: 'a.md')
+    expect(page).to include(success: true)
+    previous = store.load(corpus_path: root, strict: true).first
+    File.write(first, "# Partner\nNew material.")
+    second = write(name: 'b.md')
+    expect(page).to include(success: false, error: :private_gaia_state)
+    expect(store.load(corpus_path: root, strict: true)).to eq([previous])
+    expect(page).to include(success: true, files_added: 1)
+    File.write(first, "# Partners\nNew material.")
+    expect(page).to include(success: true, files_changed: 1)
+    expect(saved).to contain_exactly(first, second)
+    expect(writes.map { |row| row[:content] }).to eq(['Fixture a.md', 'Fixture b.md', 'New material.'])
+  end
+
+  it 'preserves an independent Apollo denial and stops later batches without recording success' do
+    first = write(name: 'a.md')
+    File.write(first, "# Guide\nOne.\n# Appendix\nTwo.")
+    settings[:ingest][:batch_size] = 1
+    expect(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest).once.and_return(success: false, error: 'private_gaia_state')
+    expect(page).to include(success: false, error: :private_gaia_state, chunks_failed: 1)
+    expect(described_class).to have_received(:llm_embed_batch).once
+    expect(saved).to be_empty
+  end
+
   it 'does not advance another owner or apply an older monitor filter to a new pass' do
     first = write(name: 'a.md')
     second = write(name: 'b.md')

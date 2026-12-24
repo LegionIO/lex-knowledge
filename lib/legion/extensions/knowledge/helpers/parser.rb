@@ -58,6 +58,7 @@ module Legion
           def parse_markdown(file_path:, **)
             content = read_document(file_path: file_path)
             return [{ error: 'unsupported source' }] unless content
+            return [{ error: 'invalid_utf8' }] unless content.valid_encoding?
 
             sections        = []
             current_heading = ::File.basename(file_path, '.*')
@@ -99,6 +100,7 @@ module Legion
           def parse_text(file_path:, **)
             content = read_document(file_path: file_path)
             return [{ error: 'unsupported source' }] unless content
+            return [{ error: 'invalid_utf8' }] unless content.valid_encoding?
 
             heading = ::File.basename(file_path, '.*')
 
