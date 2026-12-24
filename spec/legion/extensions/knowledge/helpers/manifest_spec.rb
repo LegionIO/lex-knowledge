@@ -120,6 +120,23 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
       end
     end
 
+    it 'rechecks the source after waiting for a scheduled hash' do
+      Dir.mktmpdir do |root|
+        note = File.join(root, 'guide.md')
+        other = File.join(root, '.ignored.md')
+        File.write(note, 'original')
+        File.write(other, 'excluded')
+        expect(manifest).not_to receive(:build_entry)
+        entries = manifest.scan(path: root) do |operation|
+          next unless operation == :hash
+
+          File.delete(note)
+          File.symlink(other, note)
+        end
+        expect(entries).to be_empty
+      end
+    end
+
     it 'skips dot-directories and does not recurse into them' do
       Dir.mktmpdir do |dir|
         hidden = File.join(dir, '.hidden_dir')

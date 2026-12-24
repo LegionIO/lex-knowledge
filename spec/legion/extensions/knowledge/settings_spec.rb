@@ -23,7 +23,9 @@ RSpec.describe Legion::Extensions::Knowledge, 'runtime settings' do
         File.write(ARGV.fetch(0), Legion::JSON.dump(replay))
         Legion::Settings.reload!
         abort 'reload lost defaults' unless matcher.settings[:local_reference][:max_cues] == 8 && matcher.settings[:enabled] == true
-        abort 'reload lost actor config' unless matcher.settings[:actors] == { watcher_interval: 17, maintenance_interval: 21_600, watcher_operations_per_second: 0 }
+        expected = { watcher_interval: 17, maintenance_interval: 21_600, watcher_operations_per_second: 0,
+                     watcher_page_size: 0, watcher_entry_limit: 256 }
+        abort 'reload lost actor config' unless matcher.settings[:actors] == expected
       RUBY
       env = { 'HOME' => home, 'LEGION_DNS_BOOTSTRAP' => 'false' }
       _, error, status = Open3.capture3(env, RbConfig.ruby, '-I', File.expand_path('lib'), '-e', script, file, chdir: home)

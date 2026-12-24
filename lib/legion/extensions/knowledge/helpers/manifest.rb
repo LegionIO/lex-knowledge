@@ -15,10 +15,11 @@ module Legion
 
           module_function
 
-          def scan(path:, extensions: nil, exclude: [], expected_root: nil, **, &)
+          def scan(path:, extensions: nil, exclude: [], expected_root: nil, page: nil, **, &)
             results = []
             filters = scan_filters(path: path, extensions: extensions, exclude: exclude)
-            walk(path, filters, results, strict: !expected_root.nil?, &)
+            filters[:page] = page
+            walk(path, filters, results, strict: !expected_root.nil?, &) unless page&.reviewing?
             log.debug { "action=walk_corpus files=#{results.size} strict=#{!expected_root.nil?}" }
             return results unless expected_root
 
@@ -109,25 +110,42 @@ module Legion
           end
           private_class_method :eligible_file?
 
+          def ignored?(path:, filters:, **)
+            return true if ::File.basename(path).start_with?('.') || ::File.symlink?(path)
+
+            path.start_with?(filters[:prefix]) && excluded?(relative: path.delete_prefix(filters[:prefix]), filters: filters)
+          end
+          private_class_method :ignored?
+
           def walk(entry, filters, results, strict:, &)
             yield if block_given?
-            basename = ::File.basename(entry)
-            return if basename.start_with?('.') || ::File.symlink?(entry)
-            return if entry.start_with?(filters[:prefix]) && excluded?(relative: entry.delete_prefix(filters[:prefix]), filters: filters)
+            return if ignored?(path: entry, filters: filters)
 
             ::File.lstat(entry) if strict
             if ::File.directory?(entry)
-              ::Dir.children(entry).each { |c| walk(::File.join(entry, c), filters, results, strict: strict, &) }
+              each_child(directory: entry, filters: filters) { |child| walk(child, filters, results, strict: strict, &) }
             elsif eligible_file?(path: entry, extensions: filters[:extensions])
               yield :hash if block_given?
-              results << build_entry(entry)
-            end
-          rescue Errno::EPERM, Errno::EACCES, Errno::ELOOP, Errno::ENOENT => e
-            raise if strict
+              return if block_given? && !eligible_file?(path: entry, extensions: filters[:extensions])
 
-            handle_exception(e, level: :warn, operation: 'knowledge.manifest.walk', entry: entry)
+              results << build_entry(entry)
+              filters[:page]&.hashed!
+            end
+          rescue Errno::EPERM, Errno::EACCES, Errno::ELOOP, Errno::ENOENT, Errno::ENOTDIR => e
+            raise if strict && (!filters[:page] || !entry.start_with?(filters[:prefix]))
+
+            filters[:page]&.unavailable!
+            handle_exception(e, level: :warn, operation: 'knowledge.manifest.walk')
           end
           private_class_method :walk
+
+          def each_child(directory:, filters:, **, &)
+            page = filters[:page]
+            return page.each_child(directory: directory, extensions: filters[:extensions], &) if page
+
+            ::Dir.children(directory).each { |name| yield ::File.join(directory, name) }
+          end
+          private_class_method :each_child
 
           def diff(current:, previous:, **)
             current_map  = current.to_h { |e| [e[:path], e[:sha256]] }

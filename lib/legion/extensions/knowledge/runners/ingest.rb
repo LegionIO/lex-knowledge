@@ -2,6 +2,7 @@
 
 require 'legion/extensions/knowledge/helpers/corpus_identity'
 require 'legion/extensions/knowledge/helpers/corpus_receipts'
+require 'legion/extensions/knowledge/helpers/watch_page'
 require 'securerandom'
 require 'legion/data'
 require 'sequel'
@@ -80,18 +81,23 @@ module Legion
 
               return ingest_corpus_path(path: ::File.expand_path(path), owner: owner, dry_run: dry_run, force: force, filter: filter) if path && monitors.empty?
 
-              if scheduled
-                actors = settings[:actors]
-                raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
-
-                rate = actors[:watcher_operations_per_second]
-                raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
-
-                watch = { rate: rate }
-              end
+              watch = watcher_limits(owner: owner) if scheduled
               ingest_monitors(monitors: monitors, owner: owner, dry_run: dry_run, force: force, filter: filter, watch: watch)
             end
           end
+
+          def watcher_limits(owner:, **)
+            actors = settings[:actors]
+            raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
+
+            rate, files, entries = actors.values_at(:watcher_operations_per_second, :watcher_page_size, :watcher_entry_limit)
+            raise ArgumentError, 'knowledge.actors.watcher_operations_per_second must be a nonnegative integer' unless rate.is_a?(Integer) && rate >= 0
+            raise ArgumentError, 'knowledge.actors.watcher_page_size must be a nonnegative integer' unless files.is_a?(Integer) && files >= 0
+            raise ArgumentError, 'knowledge.actors.watcher_entry_limit must be a positive integer' unless entries.is_a?(Integer) && entries.positive?
+
+            { rate: rate, files: files, entries: entries, owner: owner }
+          end
+          private_class_method :watcher_limits
 
           def ingest_corpus_path(path:, owner:, dry_run: false, force: false, filter: true, watch: nil, **scan_options)
             root_key = Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: path)
@@ -103,7 +109,11 @@ module Legion
               return { success: false, error: :root_changed }
             end
 
-            current = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, expected_root: root_key, **scan_options) do |operation|
+            page = Legion::Extensions::Knowledge::Helpers::WatchPage.for_scan(
+              manifest: manifest, root_key: root_key, filters: [scan_options, settings[:scan_extensions]],
+              watch: watch, dry_run: dry_run, force: force
+            )
+            current = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: path, expected_root: root_key, page: page, **scan_options) do |operation|
               proceed = operation == :hash ? wait_for_io(watch: watch) : !stopping?(watch: watch)
               unless proceed
                 log.info('action=scan_corpus status=stopped')
@@ -111,7 +121,7 @@ module Legion
               end
             end
             delta = Legion::Extensions::Knowledge::Helpers::Manifest.diff(current: current, previous: force ? [] : previous)
-            completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path, **scan_options)
+            completed = verified_checkpoints(previous: previous, current: current, delta: delta, root: path, page: page, **scan_options)
             result = process_documents(current: current, delta: delta, completed: completed, owner: owner, root: path,
                                        dry_run: dry_run, force: force, filter: filter, watch: watch)
 
@@ -130,6 +140,7 @@ module Legion
 
             outcome = finalize_scan(result: result, completed: completed, removed: delta[:removed], previous: previous,
                                     manifest: manifest, owner: owner, watch: watch, **scan_options)
+            page&.commit(outcome: outcome)
             log.info do
               "action=ingest_corpus status=#{outcome[:success] ? :completed : :incomplete} scanned=#{outcome[:files_scanned]} " \
                 "files_failed=#{outcome[:files_failed]} created=#{outcome[:chunks_created]} updated=#{outcome[:chunks_updated]} " \
@@ -176,7 +187,7 @@ module Legion
           end
           private_class_method :process_documents
 
-          def verified_checkpoints(previous:, current:, delta:, root:, **scan_options)
+          def verified_checkpoints(previous:, current:, delta:, root:, page:, **scan_options)
             completed = previous.to_h { |entry| [entry[:path], entry] }
             # Upgrade an older checkpoint only after verifying that the
             # corresponding file is still present with the same digest.
@@ -186,10 +197,11 @@ module Legion
 
               completed[entry[:path]] = old.merge(root_key: entry[:root_key])
             end
-            delta[:removed].select! do |file|
+            removed = lambda do |file|
               Legion::Extensions::Knowledge::Helpers::Manifest.removed?(root: root, file: file, expected_root: completed.fetch(file)[:root_key],
                                                                         **scan_options)
             end
+            delta[:removed] = page ? page.removals(files: delta[:removed], &removed) : delta[:removed].select(&removed)
             completed
           end
           private_class_method :verified_checkpoints
@@ -244,6 +256,7 @@ module Legion
             return true unless settings[:enabled] == true
             return true if Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
             return false unless watch
+            return true unless Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current == watch[:owner]
 
             !Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.include?(watch[:monitor])
           end

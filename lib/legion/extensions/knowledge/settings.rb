@@ -48,6 +48,8 @@ module Legion
           actors:                {
             watcher_interval:              300,
             watcher_operations_per_second: 0,
+            watcher_page_size:             0,
+            watcher_entry_limit:           256,
             maintenance_interval:          21_600
           }
         }

@@ -13,6 +13,11 @@ module Legion
           def check_subtask?(**)  = false
           def generate_task?(**)  = false
 
+          def run_now?(**)
+            size = settings[:actors][:watcher_page_size]
+            size.is_a?(Integer) && size.positive?
+          end
+
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
             unless enabled?

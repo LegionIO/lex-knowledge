@@ -194,6 +194,8 @@ extensions:
     actors:
       watcher_interval: 300
       watcher_operations_per_second: 0
+      watcher_page_size: 0
+      watcher_entry_limit: 256
       maintenance_interval: 21600
     ingest:
       batch_size: 32
@@ -290,6 +292,25 @@ embedding requests and Apollo writes across the scheduled scan. For example,
 `1` starts at most one of these operations per second. This controls the
 start rate, not the size of a single file or batch. The default `0` leaves
 pacing off. Manually submitted jobs keep their normal speed.
+
+For a large corpus, version 0.6.28 adds scheduled pages. For example, set
+`watcher_page_size` to `1`, `watcher_entry_limit` to `256`,
+`watcher_interval` to `1` and `watcher_operations_per_second` to `1` under
+`extensions.knowledge.actors`. The timer starts immediately. Each callback
+gives every active directory up to one file, with the same pacing across
+directories. A file may still contain multiple chunks or batches. The
+interval is the delay between callbacks. The default page size of `0` keeps
+full scans on the existing schedule. Manual scans and previews still run in
+full.
+
+Each page sorts the names in the directories it reaches, visiting matching
+file names first. It inspects at most `watcher_entry_limit` new entries per
+monitor. Resuming a nested directory also revisits its ancestors. A private
+`.watch.json` file next to the manifest records position, separate from the
+confirmed file receipts. After a complete walk, the watcher checks possible
+removals in bounded groups. An interrupted page, an unreadable subtree or a
+changed root cannot retire unvisited files. Files added before the current
+position are picked up on the next pass.
 
 Removing a monitor stops its scheduled scan at the next operation boundary.
 Completed files keep their checkpoints. Set `extensions.knowledge.enabled` to

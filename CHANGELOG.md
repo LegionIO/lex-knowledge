@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.28] - 2026-12-24
+
+### Added
+- Set `actors.watcher_page_size` above zero to start the watcher immediately and process a bounded page per monitor. A separate `watcher_entry_limit` bounds traversal through folders with few matching files.
+- Resume from a private position scoped to the owner, directory and filters. Save each page’s confirmed receipts before advancing. Verify removals in bounded groups only after a completed walk.
+
 ## [0.6.27] - 2026-12-24
 
 ### Added
