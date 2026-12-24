@@ -171,6 +171,7 @@ module Legion
 
             selection = source_selection(labels: source_labels, principal_id: principal_id)
             return { status: :failed, entries: [] } unless selection
+            return { status: :failed, entries: [], error: selection[:error] } if selection[:error]
             return { status: :completed, entries: [] } if selection[:entry_ids] == []
 
             result = Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(
@@ -188,7 +189,15 @@ module Legion
               return { status: :failed, entries: [] }
             end
 
-            chunks = result[:entries]
+            resolve_candidates(chunks: result[:entries], principal_id: principal_id, top_k: top_k, source_labels: source_labels,
+                               expand_neighbors: expand_neighbors, neighbor_radius: neighbor_radius)
+          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve_chunks')
+            { status: :failed, entries: [] }
+          end
+          private_class_method :retrieve_chunks
+
+          def resolve_candidates(chunks:, principal_id:, top_k:, source_labels:, expand_neighbors:, neighbor_radius:)
             log.debug { "action=apollo_retrieve status=completed candidates=#{chunks.size}" }
             return { status: :completed, entries: [] } if chunks.empty?
 
@@ -199,6 +208,15 @@ module Legion
             end
 
             receipts = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id, entry_ids: chunks.filter_map { |row| row[:id] })
+            # The corpus may have changed while Apollo was ranking the candidates.
+            if source_labels
+              current = receipts.selection(labels: source_labels)
+              return { status: :failed, entries: [], error: current[:error] } if current[:error]
+
+              allowed = current.fetch(:entry_ids).to_set
+              chunks = chunks.select { |chunk| allowed.include?(chunk[:id]) }
+            end
+
             chunks = resolve_sources(chunks: chunks, principal_id: principal_id, receipts: receipts, labels: source_labels).first(top_k)
             log.debug { "action=resolve_sources status=completed retained=#{chunks.size}" }
             if expand_neighbors && neighbor_radius.to_i.positive?
@@ -207,18 +225,15 @@ module Legion
               end)
             end
             { status: :completed, entries: chunks }
-          rescue IOError, SystemCallError, Timeout::Error, Sequel::Error, Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve_chunks')
-            { status: :failed, entries: [] }
           end
-          private_class_method :retrieve_chunks
+          private_class_method :resolve_candidates
 
           def source_selection(labels:, principal_id:)
             return {} if labels.nil?
             return unless Legion::Extensions::Knowledge::Helpers::CorpusReceipts.labels?(values: labels) && Legion::Data.connected?
 
             catalog = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.new(principal_id: principal_id)
-            { entry_ids: catalog.matching_ids(labels: labels) }
+            catalog.selection(labels: labels)
           end
           private_class_method :source_selection
 
@@ -267,7 +282,7 @@ module Legion
             context = normalize_context(stored[:source_context])
             return if context.empty?
 
-            live = receipts.references(entry_id: chunk[:id], context: context, content_hash: stored[:content_hash])
+            live = receipts.references(entry_id: chunk[:id], context: context, content_hash: stored[:content_hash], content: stored[:content])
             live = live.select { |row| row[:manifest_id] && labels.include?(::File.basename(row[:source_file])) } if labels
             return if live.empty?
 
@@ -307,7 +322,11 @@ module Legion
             records = private_entries(principal_id: principal_id).where(id: ids).to_hash(:id)
             positions.filter_map do |position|
               entry = records[position[:entry_id]]
-              next unless entry && entry[:content_hash].to_s.rstrip == position[:content_hash]
+              next unless entry
+
+              live = receipts.references(entry_id: entry[:id], context: normalize_context(entry[:source_context]),
+                                         content_hash: entry[:content_hash], content: entry[:content])
+              next unless live.include?(position)
 
               chunk_from_entry(entry).merge(metadata: context.merge(position))
             end
@@ -458,6 +477,7 @@ module Legion
               statuses:          statuses
             }
             meta[:latency_ms] = latency_ms unless latency_ms.nil?
+            meta[:retrieval_error] = retrieval[:error] if retrieval[:error]
             meta
           end
           private_class_method :build_metadata

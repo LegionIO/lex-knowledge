@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.30] - 2026-12-24
+
+### Fixed
+- Preserve case and whitespace in indexed passage keys. Verify the stored bytes before returning passages, adjacent chunks or excerpts. Older shared entries can cite only their original recorded occurrence until the affected file is imported again.
+- Reject ambiguous filenames before ranking, after a concurrent publication and when rechecking a saved citation. A scoped lookup returns no passages, skips synthesis and reports `metadata.retrieval_error` as `ambiguous_source_label`.
+- Keep unmonitored roots discoverable when separately imported files contain identical text. Monitored documents can still share identical passages.
+
 ## [0.6.29] - 2026-12-24
 
 ### Fixed

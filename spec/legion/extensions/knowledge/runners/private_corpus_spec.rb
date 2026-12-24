@@ -427,6 +427,136 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
       expect { query.retrieve(question: 'notes', source_labels: ['alpha.md']) }.to raise_error(ArgumentError, /source_entry_limit/)
     end
 
+    context 'with exact document citations' do
+      let(:receipts) { Legion::Extensions::Knowledge::Helpers::CorpusReceipts }
+      let(:local) { request_class.new(:human, :system, 'system:reader', 'reader').freeze }
+      let(:selection) { { question: 'notes', source_labels: ['alpha.md'], top_k: 1, request_identity: local } }
+
+      before do
+        allow(Legion::Identity::Process).to receive_messages(kind: :human, source: :local)
+      end
+
+      def receipt_for(source)
+        source.slice(:id, :source_label, :document_id, :revision).merge(digest: Digest::SHA256.hexdigest(source.fetch(:content)))
+      end
+
+      it 'preserves differences in case and whitespace across files, sections and edits' do
+        process_identity[:db_principal_id] = 94
+        original = 'Turn valve ALPHA at dawn.'
+        lower = 'Turn valve alpha at dawn.'
+        spaced = 'Turn valve  alpha at dawn.'
+        File.write(file_b, original)
+        File.write(file_a, "# First\n#{lower}\n# Second\n#{spaced}")
+        expect(ingest.ingest_file(file_path: file_b)).to include(success: true)
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_created: 2)
+        current = query.retrieve(**selection, top_k: 2)[:sources]
+        expect(current.map { |row| row[:content] }).to eq([lower, spaced])
+        expect(current.map { |row| row[:id] }.uniq.size).to eq(2)
+
+        cited = receipt_for(current.first)
+        expect(receipts.current_sources?(sources: [cited], request_identity: local)).to be(true)
+        File.write(file_a, spaced)
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_skipped: 1)
+        expect(query.retrieve(**selection)[:sources]).to contain_exactly(include(content: spaced))
+        expect(receipts.current_sources?(sources: [cited], request_identity: local)).to be(false)
+      end
+
+      it 'does not confirm modified stored text against its original exact receipt' do
+        process_identity[:db_principal_id] = 95
+        File.write(file_a, 'Use valve ALPHA at dawn.')
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+        cited = receipt_for(query.retrieve(**selection)[:sources].first)
+        replacement = 'Use valve alpha at dawn.'
+        entries.where(id: cited[:id]).update(content: replacement)
+        expect(query.retrieve(**selection)[:sources]).to be_empty
+        changed = cited.merge(digest: Digest::SHA256.hexdigest(replacement))
+        expect(receipts.current_sources?(sources: [changed], request_identity: local)).to be(false)
+      end
+
+      it 'rejects a second document with the same basename before ranking and on later checks of a saved citation' do
+        process_identity[:db_principal_id] = 96
+        File.write(file_a, (1..5).map { |n| "# Section #{n}\nWater bed #{n}" }.join("\n"))
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_created: 5)
+        cited = receipt_for(query.retrieve(**selection)[:sources].first)
+        expect(receipts.current_sources?(sources: [cited], request_identity: local)).to be(true)
+
+        duplicate = File.join(second, 'alpha.md')
+        File.write(duplicate, 'A different guide')
+        expect(ingest.ingest_file(file_path: duplicate)).to include(success: true)
+        expect(writer).not_to receive(:retrieve_relevant)
+        expect(query).not_to receive(:synthesize_answer)
+        [query.retrieve(**selection), query.query(**selection, top_k: nil)].each do |result|
+          expect(result).to include(sources: [], metadata: include(retrieval_status: :failed, retrieval_error: :ambiguous_source_label))
+        end
+        expect(receipts.current_sources?(sources: [cited], request_identity: local)).to be(false)
+      end
+
+      it 'keeps two same-named files ambiguous even when they share one stored chunk' do
+        process_identity[:db_principal_id] = 97
+        duplicate = File.join(second, 'alpha.md')
+        [file_a, duplicate].each { |path| File.write(path, 'Shared instructions') }
+        expect(ingest.ingest_corpus).to include(success: true, chunks_created: 1, chunks_skipped: 1)
+        expect(query.retrieve(**selection)[:metadata]).to include(retrieval_error: :ambiguous_source_label)
+        expect(query.retrieve(question: 'notes')[:sources].first[:citations].size).to eq(2)
+      end
+
+      it 'can still discover both unmonitored roots when their only content is identical' do
+        process_identity[:db_principal_id] = 101
+        Legion::Settings[:extensions][:knowledge][:monitors] = []
+        duplicate = File.join(second, 'alpha.md')
+        [file_a, duplicate].each { |path| File.write(path, 'Manual instructions') }
+        expect(ingest.ingest_corpus(path: first)).to include(success: true)
+        expect(query.retrieve(**selection)[:sources]).to contain_exactly(include(content: 'Manual instructions'))
+        expect(ingest.ingest_file(file_path: duplicate)).to include(success: true)
+        expect(query.retrieve(**selection)[:metadata]).to include(retrieval_error: :ambiguous_source_label)
+      end
+
+      it 'rejects a second file published while Apollo was ranking the first' do
+        process_identity[:db_principal_id] = 102
+        File.write(file_a, 'Initial instructions')
+        expect(ingest.ingest_file(file_path: file_a)).to include(success: true)
+        allow(writer).to receive(:retrieve_relevant) do |entry_ids:, **|
+          duplicate = File.join(second, 'alpha.md')
+          File.write(duplicate, 'Additional instructions')
+          expect(ingest.ingest_file(file_path: duplicate)).to include(success: true)
+          { success: true, entries: [{ id: entry_ids.first, source_agent: 'lex-knowledge' }] }
+        end
+        expect(query).not_to receive(:synthesize_answer)
+        expect(query.query(**selection)).to include(sources: [], metadata: include(retrieval_error: :ambiguous_source_label))
+      end
+
+      it 'retains an original legacy passage but withholds unverified aliases until a targeted import' do
+        process_identity[:db_principal_id] = 103
+        old = 'Use valve ALPHA at dawn.'
+        revised = 'Use valve alpha at dawn.'
+        legacy_key = Legion::Extensions::Knowledge::Helpers::Chunker.chunk(sections: [{ content: old }]).first.fetch(:content_hash)
+        allow(receipts).to receive(:passage_key).and_return(legacy_key)
+        File.write(file_a, old)
+        File.write(file_b, revised)
+        expect(ingest.ingest_corpus).to include(success: true, chunks_created: 1, chunks_skipped: 1)
+        allow(receipts).to receive(:passage_key).and_call_original
+
+        original = query.retrieve(**selection)[:sources].first
+        expect(original).to include(content: old)
+        expect(receipts.current_sources?(sources: [receipt_for(original)], request_identity: local)).to be(true)
+        expect(query.retrieve(**selection, source_labels: ['beta.md'])[:sources]).to be_empty
+        expect(ingest.ingest_file(file_path: file_b)).to include(success: true, chunks_created: 1)
+        expect(query.retrieve(**selection, source_labels: ['beta.md'])[:sources]).to contain_exactly(include(content: revised))
+        expect(query.retrieve(**selection)[:sources]).to eq([original])
+      end
+
+      it 'matches exact case and counts UTF-8 bytes in the requested filename' do
+        process_identity[:db_principal_id] = 104
+        label = "#{'水' * 84}.md"
+        filename = File.join(first, label)
+        File.write(filename, 'A seasonal schedule')
+        expect(ingest.ingest_file(file_path: filename)).to include(success: true)
+        expect(query.retrieve(**selection, source_labels: [label])[:sources]).to contain_exactly(include(source_label: label))
+        expect(query.retrieve(**selection, source_labels: [label.upcase])[:sources]).to be_empty
+        expect(receipts.labels?(values: ["a#{label}"])).to be(false)
+      end
+    end
+
     it 'checks every authenticated source and UTF-8 byte range before yielding any requested excerpts' do
       process_identity[:db_principal_id] = 91
       allow(Legion::Identity::Process).to receive(:kind).and_return(:human)

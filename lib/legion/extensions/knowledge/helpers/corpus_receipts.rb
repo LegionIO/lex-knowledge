@@ -98,6 +98,8 @@ module Legion
             rows = private_entries(principal_id: principal).where(id: ids, status: %w[candidate confirmed])
                                                            .select(:id, :content, :source_context, :content_hash).to_hash(:id)
             receipts = new(principal_id: principal, entry_ids: ids)
+            return unless (ids - receipts.matching_ids(labels: sources.map { |source| source[:source_label] })).empty?
+
             rows if sources.all? { |source| matches?(source: source, row: rows[source[:id]], receipts: receipts) }
           rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'knowledge.corpus_receipts.current_sources')
@@ -135,7 +137,7 @@ module Legion
             context = Hash.try_convert(context)&.transform_keys(&:to_sym)
             return false unless context && context[:manifest_id]
 
-            receipts.references(entry_id: source[:id], context: context, content_hash: row[:content_hash]).any? do |ref|
+            receipts.references(entry_id: source[:id], context: context, content_hash: row[:content_hash], content: row[:content]).any? do |ref|
               ref[:document_id] == source[:document_id] && ref[:revision] == source[:revision] &&
                 ::File.basename(ref[:source_file]) == source[:source_label]
             end
@@ -147,6 +149,13 @@ module Legion
             document = ::Digest::SHA256.hexdigest(json_dump([principal_id, manifest, file]))
             { document_id: document, revision: ::Digest::SHA256.hexdigest(json_dump([document, digest])),
               manifest_id: manifest, source_origin: origin, source_format: format }.compact
+          end
+
+          # An unmonitored root is discoverable only through its own Apollo rows.
+          # Sharing its last entry with another root would hide the entire receipt.
+          def self.passage_key(content:, context:, **)
+            bytes = context[:isolated_manifest] ? "#{context.fetch(:manifest_id)}\0#{content}" : content
+            ::Digest::SHA256.hexdigest(bytes)
           end
 
           def self.checkpoint(chunks:, receipts:, **)
@@ -171,24 +180,34 @@ module Legion
           # Resolve exact basenames from completed owner receipts, including a
           # shared chunk first stored under a different filename.
           def matching_ids(labels:, **)
+            selection(labels: labels).fetch(:entry_ids, [])
+          end
+
+          # Resolve names before deduplication or ranking. Two files can share
+          # every entry ID and still be distinct documents.
+          def selection(labels:, **)
             limit = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.source_entry_limit
             roots = configured_roots | original_roots
-            return [] if roots.size > manifest_limit
+            return { entry_ids: [] } if roots.size > manifest_limit
 
             ids = Set.new
+            names = Set.new
             roots.each do |root|
               entries = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(corpus_path: root, principal_id: @principal_id, strict: true,
                                                                                    first_scan: true)
+              @manifests[root] = index_entries(root: root, manifest: entries) if @entry_ids.any?
               entries.each do |entry|
-                next unless labels.include?(::File.basename(entry[:path]))
+                name = ::File.basename(entry[:path])
+                next unless labels.include?(name) && entry[:occurrences]&.any?
+                return { error: :ambiguous_source_label } unless names.add?(name)
 
-                Array(entry[:occurrences]).each do |row|
+                entry[:occurrences].each do |row|
                   ids << row[:entry_id]
-                  return [] if ids.size > limit
+                  return { entry_ids: [] } if ids.size > limit
                 end
               end
             end
-            ids.to_a
+            { entry_ids: ids.to_a }
           end
 
           # Older Apollo writers can publish a partial batch as current. Count
@@ -214,7 +233,7 @@ module Legion
             pending.size
           end
 
-          def references(entry_id:, context:, content_hash:, **)
+          def references(entry_id:, context:, content_hash:, content: nil, **)
             if context[:retired]
               log.debug('action=lookup_receipt status=skipped reason=retired')
               return []
@@ -229,7 +248,18 @@ module Legion
 
             roots = ([root] | configured_roots).first(manifest_limit)
             positions = roots.flat_map { |directory| by_entry(root: directory).fetch(entry_id, []) }
-            matches = positions.select { |row| row[:content_hash] == content_hash.to_s.rstrip }
+            key = content_hash.to_s.rstrip
+            matches = positions.select { |row| row[:content_hash] == key }
+            if DIGEST.match?(key)
+              return [] unless content.is_a?(String) && self.class.passage_key(content: content, context: context) == key
+            else
+              # Before 0.6.30, case and whitespace variants could share an ID.
+              # Only the original stored occurrence has a trustworthy origin.
+              return [] unless key.match?(/\A[0-9a-f]{32}\z/)
+
+              coordinates = %i[source_file document_id revision section_index chunk_index]
+              matches.select! { |row| coordinates.all? { |field| row[field] == context[field] } }
+            end
             log.debug { "action=lookup_receipt matches=#{matches.size} roots=#{roots.size}" }
             matches
           end
@@ -311,6 +341,13 @@ module Legion
           def load_index(root:)
             manifest = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(corpus_path: root, principal_id: @principal_id, strict: true,
                                                                                   first_scan: true)
+            index_entries(root: root, manifest: manifest)
+          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'knowledge.corpus_receipts.load')
+            {}
+          end
+
+          def index_entries(root:, manifest:)
             manifest.each_with_object({}) do |entry, entries|
               next unless entry[:occurrences]&.any? { |position| @entry_ids.include?(position[:entry_id]) }
 
@@ -325,9 +362,6 @@ module Legion
                 (@sections[key] ||= []) << row
               end
             end
-          rescue IOError, SystemCallError, Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.corpus_receipts.load')
-            {}
           end
         end
       end

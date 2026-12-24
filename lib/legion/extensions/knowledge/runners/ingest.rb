@@ -158,7 +158,7 @@ module Legion
           end
           private_class_method :ingest_corpus_path
 
-          def process_documents(current:, delta:, completed:, **options)
+          def process_documents(current:, delta:, completed:, root:, **options)
             result = { success: true, files_scanned: current.size, files_added: delta[:added].size, files_changed: delta[:changed].size,
                        files_removed: delta[:removed].size, files_failed: 0, chunks_created: 0, chunks_skipped: 0, chunks_updated: 0, chunks_failed: 0 }
 
@@ -171,6 +171,7 @@ module Legion
             # when processing a changed file fails, so a later tick retries it.
             pending = (delta[:added] + delta[:changed]).to_set
             stop_reasons = %i[stopping storage_unavailable]
+            isolated = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.none? { |monitor| monitor[:path] == root }
             current.each do |entry|
               next unless pending.include?(entry[:path])
 
@@ -181,7 +182,7 @@ module Legion
                 break
               end
 
-              file = process_file(file_path: entry[:path], entry: entry, **options)
+              file = process_file(file_path: entry[:path], entry: entry, root: root, isolated_manifest: isolated, **options)
               record_file!(result: result, completed: completed, entry: entry, file: file)
               break if stop_reasons.include?(file[:error])
             end
@@ -392,7 +393,8 @@ module Legion
             return empty.merge(error: :extraction_failed) unless entry
 
             roots = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.map { |monitor| monitor.fetch(:path) }
-            root = roots.select { |directory| file_path.start_with?(::File.join(directory, '')) }.max_by(&:length) || ::File.dirname(file_path)
+            monitor = roots.select { |directory| file_path.start_with?(::File.join(directory, '')) }.max_by(&:length)
+            root = monitor || ::File.dirname(file_path)
             previous = Legion::Extensions::Knowledge::Helpers::ManifestStore.load(
               corpus_path: root, principal_id: owner[:identity_principal_id], strict: true, first_scan: true
             )
@@ -400,7 +402,7 @@ module Legion
             return empty.merge(error: :root_changed) if previous.any? { |row| row[:root_key] && row[:root_key] != key }
 
             entry[:root_key] = key
-            result = process_file(file_path: file_path, owner: owner, root: root, entry: entry, force: force, **)
+            result = process_file(file_path: file_path, owner: owner, root: root, entry: entry, force: force, isolated_manifest: monitor.nil?, **)
             return result if result[:error]
             return result.merge(error: :stopping) if stopping?
             return result.merge(error: :root_changed) unless key == Legion::Extensions::Knowledge::Helpers::Manifest.root_key(path: root)
@@ -416,7 +418,7 @@ module Legion
           end
           private_class_method :process_single_file
 
-          def process_file(file_path:, owner:, root: nil, entry: nil, **opts)
+          def process_file(file_path:, owner:, root: nil, entry: nil, isolated_manifest: false, **opts)
             log.debug('action=document status=started')
             sections = Legion::Extensions::Knowledge::Helpers::Parser.parse(file_path: file_path)
             if sections.any? { |section| section[:error] }
@@ -433,6 +435,7 @@ module Legion
               principal_id: owner[:identity_principal_id], file: file_path, root: root, digest: digest,
               format: ::File.extname(file_path).downcase.delete_prefix('.')
             )
+            info[:isolated_manifest] = true if isolated_manifest
             sections = sections.map { |section| section.merge(source_info: info) }
             result = process_sections(sections: sections, owner: owner, record: !entry.nil?, **opts)
             if entry && !result[:error] && !current_file?(entry: entry)

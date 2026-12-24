@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest'
+require 'legion/extensions/knowledge/helpers/corpus_receipts'
 
 module Legion
   module Extensions
@@ -74,9 +75,6 @@ module Legion
           end
           private_class_method :split_section
 
-          # Hash must match Legion::Extensions::Apollo::Helpers::Writeback.content_hash
-          # so knowledge chunks deduplicate consistently with Apollo writeback and still
-          # fit older apollo_entries.content_hash columns fixed at MD5 length.
           def build_chunk(section:, content:, index:, chars_per_token:, **)
             {
               content:       content,
@@ -87,10 +85,19 @@ module Legion
               source_file:   section[:source_file],
               token_count:   content.length.ceildiv(chars_per_token),
               chunk_index:   index,
-              content_hash:  apollo_compatible_content_hash(content)
+              content_hash:  content_key(content: content, source: section[:source_info])
             }
           end
           private_class_method :build_chunk
+
+          # Inline text keeps Apollo's normalized duplicate key. Indexed files
+          # need the exact passage bytes for quotation and receipt verification.
+          def content_key(content:, source:)
+            return apollo_compatible_content_hash(content) unless source && source[:manifest_id]
+
+            Legion::Extensions::Knowledge::Helpers::CorpusReceipts.passage_key(content: content, context: source)
+          end
+          private_class_method :content_key
 
           def apollo_compatible_content_hash(content)
             if defined?(Legion::Extensions::Apollo::Helpers::Writeback)

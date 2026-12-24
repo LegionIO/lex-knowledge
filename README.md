@@ -109,10 +109,15 @@ each. The schema advertises the eight-item ceiling. Lower
 `query.source_label_limit` to enforce a smaller batch at runtime. Paths
 and control characters are invalid. The lookup checks the
 authenticated owner's completed receipts and never opens source files.
-Two directories can contain the same basename. Use the returned
-`document_id` and `revision` to distinguish them. A missing label or an
-exceeded manifest or entry limit yields no evidence. A scoped query skips
-synthesis when no matching passage survives.
+A scoped query skips synthesis when no matching passage survives.
+
+In 0.6.30 and later, each requested name must identify at most one indexed
+document. If two documents share a requested name, the entire lookup returns
+no passages with `metadata.retrieval_status` set to `failed` and
+`metadata.retrieval_error` set to `ambiguous_source_label`. This check runs
+before ranking, even with `top_k: 1` or identical document text. Choose a
+unique filename for the intended document. An unfiltered search can still
+show multiple documents with their `document_id` and `revision`.
 
 ## Local reference evidence
 
@@ -412,6 +417,19 @@ manifest and configured sibling manifests, up to `query.manifest_limit`
 roots per source. They never walk those directories. Old rows without
 receipts keep their available coordinates for ordinary queries.
 
+Starting in 0.6.30, a file passage retains its exact case and spacing.
+Knowledge verifies the stored text against its SHA-256 key before returning
+it. Monitored roots can share identical passages. A file imported outside
+the monitors also includes its root in the key so the receipt remains
+discoverable even if another directory contains the same text. Inline
+text keeps Apollo's existing duplicate checks.
+
+Earlier file imports could share a single entry across variations in case
+or spacing. Knowledge accepts a legacy receipt only at the original recorded
+file, revision, section and chunk. If a shared passage is missing after
+upgrading, run `ingest_file` for that file to record the exact passage.
+There is no automatic corpus rebuild.
+
 Use Apollo 0.4.57 or later for revision filtering in both tools. New file
 chunks stay staged until the receipt is saved. Knowledge marks the visible
 revision current and retains superseded evidence. A chunk cited by another
@@ -434,7 +452,8 @@ For an in-process freshness check, pass a frozen middleware identity to
 as `request_identity:`. Supply `sources:` as one to eight hashes with
 `id`, `source_label`, `document_id`, `revision` and `digest`. The digest is
 the lowercase SHA-256 hex digest of the full chunk content. The result is
-true only if every citation still matches an authorized indexed revision.
+true only if every citation still matches an authorized indexed revision
+and its filename still resolves unambiguously for this owner.
 Omitted or nil identity returns false. This check does no inference, returns
 no text or paths and grants no separate approval to use a local reference.
 
