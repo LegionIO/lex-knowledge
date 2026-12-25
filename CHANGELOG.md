@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.32] - 2026-12-24
+
+### Fixed
+- Leave scheduled corpus watcher callbacks idle during host shutdown or when the host disallows extension dispatch, before resolving monitors or entering the task runner.
+
 ## [0.6.31] - 2026-12-24
 
 ### Fixed

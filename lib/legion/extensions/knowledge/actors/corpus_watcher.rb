@@ -20,6 +20,10 @@ module Legion
 
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
+            return if Legion::Settings[:client][:shutting_down]
+            # LegionIO owns this API; Knowledge also runs without the host.
+            return if Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
+
             unless enabled?
               log.debug('action=corpus_watcher status=idle')
               return
