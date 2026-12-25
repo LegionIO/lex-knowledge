@@ -239,6 +239,71 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       end
     end
 
+    context 'when counting current eligible files without reading their contents' do
+      let(:first_root) { File.join(tmp_dir, 'first') }
+      let(:second_root) { File.join(tmp_dir, 'second') }
+      let(:eligible) do
+        {
+          File.join(first_root, 'a.md')            => '# A',
+          File.join(first_root, 'nested', 'b.MD')  => '# B',
+          File.join(first_root, 'nested', 'c.txt') => 'text',
+          File.join(first_root, 'document.docx')   => 'document',
+          File.join(second_root, 'other.md')       => '# Other'
+        }
+      end
+
+      before do
+        %w[nested/excluded private .hidden].each { |name| FileUtils.mkdir_p(File.join(first_root, name)) }
+        FileUtils.mkdir_p(second_root)
+        eligible.each { |path, content| File.write(path, content) }
+        %w[other.pdf .hidden.md .hidden/inside.md private/inside.md nested/excluded/inside.md
+           nested/skip-this.md ~$document.docx linked.md].each do |name|
+          File.write(File.join(first_root, name), 'excluded')
+        end
+        File.link(File.join(first_root, 'linked.md'), File.join(first_root, 'hard-alias.md'))
+        File.symlink(File.join(second_root, 'other.md'), File.join(first_root, 'file-alias.md'))
+        File.symlink(second_root, File.join(first_root, 'directory-alias'))
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
+        Legion::Settings[:extensions][:knowledge][:monitors] = [
+          { path: first_root, extensions: %w[.md .txt .docx], exclude: %w[private nested/excluded/** skip*] },
+          { path: second_root, extensions: %w[.md] }
+        ]
+      end
+
+      it 'counts across directories and monitors using the scan filters without opening or hashing documents' do
+        expect(Digest::SHA256).not_to receive(:file)
+        eligible.each_key do |path|
+          expect(File).not_to receive(:open).with(path, any_args)
+          expect(File).not_to receive(:read).with(path, any_args)
+          expect(File).not_to receive(:binread).with(path, any_args)
+        end
+
+        expect(described_class.monitor_status).to eq(success: true, total_monitors: 2, total_files: 5)
+      end
+
+      it 'counts a later live addition and removal instead of returning a previous total' do
+        expect(Digest::SHA256).not_to receive(:file)
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+        added = File.join(first_root, 'nested', 'new.md')
+        File.write(added, '# New')
+        expect(described_class.monitor_status[:total_files]).to eq(6)
+        File.delete(added)
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+      end
+
+      it 'keeps full scan entry metadata and the original content checksums after status counting' do
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+        entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: first_root)
+        expected_paths = eligible.keys.select { |path| path.start_with?(File.join(first_root, '')) }
+        expect(entries.map { |entry| entry[:path] }).to match_array(expected_paths)
+        entries.each do |entry|
+          path = entry.fetch(:path)
+          expect(entry).to eq(path: path, size: eligible.fetch(path).bytesize, mtime: File.mtime(path),
+                              sha256: Digest::SHA256.hexdigest(eligible.fetch(path)))
+        end
+      end
+    end
+
     context 'with one monitor pointing to a real directory' do
       let(:monitor_entry) { { path: tmp_dir, extensions: %w[.md .txt], label: 'test' } }
 

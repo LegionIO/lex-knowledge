@@ -286,6 +286,9 @@ Use `scan_extensions` for unfiltered scans and `monitor_extensions` for
 directories registered through `add_monitor` without an explicit file list.
 A monitor’s own `extensions` list also applies to status, health and
 path-based scans of that root. Additional file filters can narrow the list.
+Monitor status counts readable files from their current metadata, including
+changes since the last scan. It does not hash file contents or advance the
+watcher. A file count alone does not establish successful indexing.
 Each directory and principal has a separate checkpoint under
 `manifest_directory`. Scans leave
 offline directories alone.

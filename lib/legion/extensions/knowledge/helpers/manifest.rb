@@ -15,17 +15,31 @@ module Legion
 
           module_function
 
-          def scan(path:, extensions: nil, exclude: [], expected_root: nil, page: nil, **, &)
+          def scan(path:, extensions: nil, exclude: [], expected_root: nil, page: nil, **, &progress)
             results = []
             filters = scan_filters(path: path, extensions: extensions, exclude: exclude)
             filters[:page] = page
-            walk(path, filters, results, strict: !expected_root.nil?, &) unless page&.reviewing?
+            unless page&.reviewing?
+              walk(entry: path, filters:, strict: !expected_root.nil?, progress:) do |file|
+                results << build_entry(file)
+                page&.hashed!
+              end
+            end
             log.debug { "action=walk_corpus files=#{results.size} strict=#{!expected_root.nil?}" }
             return results unless expected_root
 
             raise IOError, 'corpus root changed during scan' unless expected_root == root_key(path: path)
 
             results.each { |entry| entry[:root_key] = expected_root }
+          end
+
+          # Include new files the watcher has not visited. Only an ingest or
+          # comparison needs to open the files and hash their contents.
+          def count_files(path:, extensions: nil, exclude: [], **)
+            filters = scan_filters(path:, extensions:, exclude:)
+            count = 0
+            walk(entry: path, filters:, strict: false) { |_file, stat| count += 1 if stat.readable? }
+            count
           end
 
           # An empty mount point and the directory normally mounted on it
@@ -99,37 +113,40 @@ module Legion
           end
           private_class_method :excluded?
 
-          def eligible_file?(path:, extensions:, **)
+          def eligible_file?(path:, extensions:, stat: nil, **)
             suffix = ::File.extname(path).downcase
             return false unless extensions.include?(suffix)
             # Word writes a non-document owner file beside an open document.
             return false if suffix == '.docx' && ::File.basename(path).start_with?('~$')
 
-            stat = ::File.lstat(path)
+            stat ||= ::File.lstat(path)
             stat.file? && stat.nlink == 1
           end
           private_class_method :eligible_file?
 
           def ignored?(path:, filters:, **)
-            return true if ::File.basename(path).start_with?('.') || ::File.symlink?(path)
+            return true if ::File.basename(path).start_with?('.')
 
             path.start_with?(filters[:prefix]) && excluded?(relative: path.delete_prefix(filters[:prefix]), filters: filters)
           end
           private_class_method :ignored?
 
-          def walk(entry, filters, results, strict:, &)
-            yield if block_given?
+          def walk(entry:, filters:, strict:, progress: nil, &visit)
+            progress&.call
             return if ignored?(path: entry, filters: filters)
 
-            ::File.lstat(entry) if strict
-            if ::File.directory?(entry)
-              each_child(directory: entry, filters: filters) { |child| walk(child, filters, results, strict: strict, &) }
-            elsif eligible_file?(path: entry, extensions: filters[:extensions])
-              yield :hash if block_given?
-              return if block_given? && !eligible_file?(path: entry, extensions: filters[:extensions])
+            stat = ::File.lstat(entry)
+            return if stat.symlink?
 
-              results << build_entry(entry)
-              filters[:page]&.hashed!
+            if stat.directory?
+              each_child(directory: entry, filters:) do |child|
+                walk(entry: child, filters:, strict:, progress:, &visit)
+              end
+            elsif eligible_file?(path: entry, extensions: filters[:extensions], stat:)
+              progress&.call(:hash)
+              return if progress && !eligible_file?(path: entry, extensions: filters[:extensions])
+
+              yield(entry, stat)
             end
           rescue Errno::EPERM, Errno::EACCES, Errno::ELOOP, Errno::ENOENT, Errno::ENOTDIR => e
             raise if strict && (!filters[:page] || !entry.start_with?(filters[:prefix]))

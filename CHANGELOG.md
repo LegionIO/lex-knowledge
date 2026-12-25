@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.34] - 2026-12-24
+
+### Fixed
+- Count current eligible files for monitor status from filesystem metadata. Avoid reading and hashing every document during a status request. Ingestion keeps the same filters, progress checks and checksums.
+
 ## [0.6.33] - 2026-12-24
 
 ### Fixed
