@@ -196,6 +196,27 @@ RSpec.describe 'Knowledge operation logging' do
       expect(messages.join).not_to include(text)
     end
 
+    it 'reports ambiguous filenames as a retrieval failure without changing the public response' do
+      allow(query).to receive(:source_selection).and_return(error: :ambiguous_source_label)
+      inputs = { question: text, source_labels: ['guide.md'] }
+      [query.retrieve(**inputs), query.query(**inputs)].each do |result|
+        expect(result).to include(success: true, sources: [],
+                                  metadata: include(retrieval_status: :failed, retrieval_error: :ambiguous_source_label))
+      end
+      %w[query retrieve].each do |name|
+        expect(events).to include([:warn, name, a_string_including("action=#{name} status=failed", 'chunks=0', 'reason=ambiguous_source_label')])
+        expect(messages).not_to include(a_string_including("action=#{name} status=completed"))
+      end
+      expect(llm_calls).to be_empty
+    end
+
+    it 'keeps a valid empty result distinct from an unavailable backend' do
+      allow(query).to receive(:retrieve_chunks).and_return({ status: :completed, entries: [] }, { status: :unavailable, entries: [] })
+      query.retrieve(question: text)
+      query.retrieve(question: text)
+      expect(messages).to include('action=retrieve status=completed chunks=0', 'action=retrieve status=unavailable chunks=0')
+    end
+
     it 'reports watcher status, deferred monitor work and health without exposing paths' do
       expect(monitor.add_monitor(path: @directory)).to include(success: true)
       expect(monitor.monitor_status).to include(total_monitors: 1, total_files: 1)

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.33] - 2026-12-24
+
+### Fixed
+- Report failed retrievals and the reason for ambiguous filenames in both query logs. Distinguish unavailable retrieval from a completed search with zero hits. The response contract and source checks are unchanged.
+
 ## [0.6.32] - 2026-12-24
 
 ### Fixed

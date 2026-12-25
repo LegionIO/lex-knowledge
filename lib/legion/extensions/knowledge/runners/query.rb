@@ -62,14 +62,8 @@ module Legion
               resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
               resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
 
-              retrieval = retrieve_chunks(
-                question:         question,
-                source_labels:    source_labels,
-                top_k:            resolved_k,
-                principal_id:     principal,
-                expand_neighbors: expand_neighbors,
-                neighbor_radius:  resolved_radius
-              )
+              retrieval = retrieve_chunks(question:, source_labels:, top_k: resolved_k, principal_id: principal,
+                                          expand_neighbors:, neighbor_radius: resolved_radius)
               chunks = retrieval.fetch(:entries)
 
               # The LLM plugin is optional for retrieval-only installations.
@@ -84,7 +78,13 @@ module Legion
                 sources:  chunks.map { |c| format_source(c) },
                 metadata: build_metadata(retrieval: retrieval, latency_ms: latency_ms)
               }
-              log.info { "action=query status=completed chunks=#{chunks.size} synthesized=#{!answer.nil?} latency_ms=#{latency_ms}" }
+              status = retrieval.fetch(:status)
+              if status == :failed
+                reason = " reason=#{retrieval[:error]}" if retrieval[:error]
+                log.warn { "action=query status=failed chunks=#{chunks.size} synthesized=#{!answer.nil?} latency_ms=#{latency_ms}#{reason}" }
+              else
+                log.info { "action=query status=#{status} chunks=#{chunks.size} synthesized=#{!answer.nil?} latency_ms=#{latency_ms}" }
+              end
               response
             rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
               handle_exception(e, level: :warn, operation: 'knowledge.query.query')
@@ -108,14 +108,8 @@ module Legion
               resolved_k = top_k.nil? ? settings[:query][:top_k] : top_k
               resolved_radius = neighbor_radius.nil? ? settings[:query][:neighbor_radius] : neighbor_radius
               log.debug { "action=retrieve status=started neighbors=#{expand_neighbors == true}" }
-              retrieval = retrieve_chunks(
-                question:         question,
-                source_labels:    source_labels,
-                top_k:            resolved_k,
-                principal_id:     principal,
-                expand_neighbors: expand_neighbors,
-                neighbor_radius:  resolved_radius
-              )
+              retrieval = retrieve_chunks(question:, source_labels:, top_k: resolved_k, principal_id: principal,
+                                          expand_neighbors:, neighbor_radius: resolved_radius)
               chunks = retrieval.fetch(:entries)
 
               response = {
@@ -123,7 +117,13 @@ module Legion
                 sources:  chunks.map { |c| format_source(c) },
                 metadata: build_metadata(retrieval: retrieval)
               }
-              log.debug { "action=retrieve status=completed chunks=#{chunks.size}" }
+              status = retrieval.fetch(:status)
+              if status == :failed
+                reason = " reason=#{retrieval[:error]}" if retrieval[:error]
+                log.warn { "action=retrieve status=failed chunks=#{chunks.size}#{reason}" }
+              else
+                log.debug { "action=retrieve status=#{status} chunks=#{chunks.size}" }
+              end
               response
             rescue IOError, SystemCallError, Timeout::Error, Sequel::Error => e
               handle_exception(e, level: :warn, operation: 'knowledge.query.retrieve')
