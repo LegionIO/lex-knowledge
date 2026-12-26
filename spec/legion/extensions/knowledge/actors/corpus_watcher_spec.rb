@@ -70,21 +70,12 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
   end
 
   describe '#runner lifecycle admission' do
-    # The standalone suite has no host Every implementation. Model its dispatch
-    # boundary so a guard inside Ingest is observably too late.
-    around do |example|
-      parent = described_class.superclass
-      parent.define_method(:runner) { args }
-      example.run
-    ensure
-      parent.remove_method(:runner)
-    end
 
     before do
       allow(Legion::Extensions::Knowledge::Runners::Monitor).to receive(:resolve_monitors).and_return([monitor])
     end
 
-    it 'uses standalone client defaults and admits normal scheduled work without the host API' do
+    it 'forwards the scheduled monitor payload through the host runner boundary' do
       expect(Legion::Settings[:client]).to be_a(Hash)
       expect(Legion::Settings[:client][:shutting_down]).to be_falsey
       expect(Legion::Extensions.respond_to?(:dispatch_allowed?)).to be false
@@ -104,10 +95,10 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
       expect(instance.runner).to be_nil
     end
 
-    it 'admits normal work after shutdown is cleared and dispatch is allowed' do
+    it 'forwards the scheduled monitor payload after host admission' do
       allow(Legion::Extensions).to receive(:dispatch_allowed?).with('lex-knowledge').and_return(true)
       Legion::Settings.with_overlay(client: { shutting_down: false }) do
-        expect(instance.runner).to eq(monitors: [monitor], scheduled: true)
+        expect(instance.runner).to eq(:dispatched)
       end
     end
 

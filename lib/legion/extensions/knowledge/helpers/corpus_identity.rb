@@ -9,7 +9,7 @@ module Legion
       # Only trusted in-process calls omit the request. The HTTP host always
       # supplies the middleware result, including nil for an unresolved caller.
       PROCESS_CALL = Object.new.freeze
-      private_constant :PROCESS_CALL
+      # Shared by the request runners and the identity helper.
 
       module Helpers
         module CorpusIdentity
@@ -35,7 +35,7 @@ module Legion
             # Inline text belongs to the authenticated caller. A signed login
             # does not inherit the process's identity record or display name.
             def content_owner(request_identity:, **)
-              return current if request_identity.equal?(PROCESS_CALL)
+              return current if request_identity.equal?(Legion::Extensions::Knowledge::PROCESS_CALL)
 
               principal = for_request(request_identity: request_identity)
               return unless principal
@@ -47,7 +47,7 @@ module Legion
             # owner. A standalone process can still preview an unowned folder.
             def source_owner(request_identity:, require_principal: false, **)
               owner = current
-              if request_identity.equal?(PROCESS_CALL)
+              if request_identity.equal?(Legion::Extensions::Knowledge::PROCESS_CALL)
                 return if require_principal && owner.empty?
 
                 return owner
@@ -57,7 +57,7 @@ module Legion
             end
 
             def process_owner?(request_identity:, **)
-              request_identity.equal?(PROCESS_CALL) || !source_owner(request_identity: request_identity).nil?
+              request_identity.equal?(Legion::Extensions::Knowledge::PROCESS_CALL) || !source_owner(request_identity: request_identity).nil?
             end
 
             # Only a resolved middleware object can select an HTTP caller.
@@ -113,14 +113,19 @@ module Legion
             def mapped_principal(provider:, key:)
               return unless identity_models_ready?
 
-              provider_id = Legion::Data::Model::Identity::Provider.where(name: provider, enabled: true, facing: %w[human both]).get(:id)
-              return unless provider_id
+              provider_record = Legion::Data::Model::Identity::Provider[name: provider, enabled: true, facing: %w[human both]]
+              return unless provider_record
+
+              provider_id = provider_record[:id]
 
               ids = Legion::Data::Model::Identity::Identity.where(provider_id: provider_id, provider_identity_key: key, active: true)
                                                            .limit(2).select_map(:principal_id)
               return unless ids.one? && ids.first.is_a?(Integer) && ids.first.positive?
 
-              Legion::Data::Model::Identity::Principal.where(id: ids.first, kind: 'human', active: true).get(:id)
+              principal = Legion::Data::Model::Identity::Principal[ids.first]
+              return unless principal && principal[:kind] == 'human' && principal[:active] == true
+
+              principal[:id]
             rescue Sequel::Error => e
               handle_exception(e, level: :warn, operation: 'knowledge.corpus_identity.mapped_principal')
               nil

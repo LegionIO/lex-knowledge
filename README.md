@@ -413,6 +413,11 @@ model still points to a previous database connection. The host owns model
 loading and reconnection. Trusted in-process jobs without a request continue
 using the process principal. A request body cannot choose a database ID.
 
+Remote identity gating requires the host's `/api/knowledge/*` module, or an
+equivalent dispatch layer that injects `request_identity:` from the authenticated
+request. Without that host integration, remote runner dispatch uses the trusted
+process identity.
+
 Inline text, duplicate checks and quality reports use the caller's own private
 principal. File and directory operations use the process owner's existing
 principal. An HTTP caller must match that owner before the host inspects a

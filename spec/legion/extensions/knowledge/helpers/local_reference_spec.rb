@@ -161,8 +161,6 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
       expect(described_class.matches(scope: scope, reference: item, cues: ['solar'])).to be_empty
     end
     expect(described_class.matches(scope: 'a' * 64, reference: ref, cues: ['solar'])).to be_empty
-    hide_const('Legion::Apollo::Local::Reference')
-    expect(described_class.matches(scope: scope, reference: ref, cues: ['solar'])).to be_empty
   end
 
   it 'uses bounded literal tokens rather than regex or partial word expansion' do

@@ -34,12 +34,9 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'scheduled pages'
     store.load(corpus_path: root, strict: true, first_scan: true).map { |row| row[:path] }
   end
 
-  it 'starts immediately only for a configured page and validates both limits' do
-    expect(actor.run_now?).to be(true)
-    settings[:actors][:watcher_page_size] = 0
-    expect(actor.run_now?).to be(false)
+  it 'processes a bounded page per monitor and validates both limits' do
     %w[a.md b.md].each { |name| write(name: name) }
-    expect(page).to include(files_added: 2)
+    expect(page).to include(files_added: 1, files_scanned: 1)
     settings[:actors][:watcher_page_size] = -1
     expect { page }.to raise_error(ArgumentError, /watcher_page_size/)
     settings[:actors].merge!(watcher_page_size: 1, watcher_entry_limit: 0)

@@ -21,7 +21,12 @@ module Legion
             end
 
             log.debug('action=maintenance_runner status=dispatching')
-            super()
+            with_log_context(function) do
+              Legion::Runner.run(runner_class: runner_class, function: function, args: args,
+                                 check_subtask: check_subtask?, generate_task: generate_task?)
+            end
+          rescue StandardError => e
+            handle_exception(e)
           end
 
           def time(**)

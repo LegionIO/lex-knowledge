@@ -13,11 +13,6 @@ module Legion
           def check_subtask?(**)  = false
           def generate_task?(**)  = false
 
-          def run_now?(**)
-            size = settings[:actors][:watcher_page_size]
-            size.is_a?(Integer) && size.positive?
-          end
-
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
             return if Legion::Settings[:client][:shutting_down]
@@ -30,7 +25,14 @@ module Legion
             end
 
             log.debug('action=corpus_watcher status=dispatching')
-            super()
+            begin
+              with_log_context(function) do
+                Legion::Runner.run(runner_class: runner_class, function: function, args: args,
+                                   check_subtask: check_subtask?, generate_task: generate_task?)
+              end
+            rescue StandardError => e
+              handle_exception(e)
+            end
           end
 
           def time(**)

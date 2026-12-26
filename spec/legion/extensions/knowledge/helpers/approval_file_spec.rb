@@ -37,8 +37,8 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovalFile do
     expect(store.revoke!(**revocation, owner: '2' * 64)).to be(false)
     expect(store.revoke!(**revocation, purpose: :release_check)).to be(false)
     expect(store.revoke!(**revocation, scope: other_scope[:scope])).to be(false)
-    expect(store.revoke!(**revocation.except(:scope))).to be(false)
-    expect(store.revoke!(**revocation.except(:revision))).to be(false)
+    expect { store.revoke!(**revocation.except(:scope)) }.to raise_error(ArgumentError)
+    expect { store.revoke!(**revocation.except(:revision)) }.to raise_error(ArgumentError)
     expect(store.revoke!(**revocation)).to be(true)
     expect(store.revision(**selection)).to be_nil
     expect(provider.current(**selector)).to be_empty

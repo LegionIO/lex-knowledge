@@ -13,7 +13,7 @@ module Legion
 
           module_function
 
-          def manifest_path(path:, request_identity: PROCESS_CALL, **)
+          def manifest_path(path:, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               owner = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.source_owner(request_identity: request_identity)
               unless owner
@@ -26,7 +26,7 @@ module Legion
             end
           end
 
-          def corpus_stats(path:, extensions: nil, request_identity: PROCESS_CALL, **)
+          def corpus_stats(path:, extensions: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=corpus_stats status=skipped reason=disabled')

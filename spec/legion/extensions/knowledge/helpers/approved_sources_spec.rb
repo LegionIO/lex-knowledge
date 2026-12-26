@@ -31,7 +31,7 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovedSources do
     expect(provider.current_ids(**selector)).to be_empty
   end
 
-  it 'does not open a source for a stranger, different agent, disabled extension or missing Apollo' do
+  it 'does not open a source for a stranger, different agent or disabled extension' do
     config[:approved_sources] = [row]
     expect(File).not_to receive(:open).with(path, any_args)
     expect(provider.current(**selector, scope: '1' * 64)).to be_empty
@@ -42,8 +42,6 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ApprovedSources do
     expect(provider.current(**selector, enabled: true)).to be_empty
     expect(provider.approval(**selector, path: path, approved: true)).to be_nil
     config[:enabled] = true
-    hide_const('Legion::Apollo::Local::Reference')
-    expect(provider.current(**selector)).to be_empty
   end
 
   it 'rejects unexpected metadata, invalid identities, duplicate bindings and stale policy fields' do

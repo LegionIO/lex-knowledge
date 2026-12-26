@@ -24,7 +24,7 @@ module Legion
 
           module_function
 
-          def scan_corpus(path:, extensions: nil, request_identity: PROCESS_CALL, **)
+          def scan_corpus(path:, extensions: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=scan_corpus status=skipped reason=disabled')
@@ -64,11 +64,15 @@ module Legion
             required:   %w[relevant confidence]
           }.freeze
 
-          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false, request_identity: PROCESS_CALL, **)
+          def ingest_corpus(path: nil, monitors: nil, dry_run: false, force: false, filter: true, scheduled: false,
+                            request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               log.debug { "action=ingest_corpus status=started scheduled=#{scheduled == true} preview=#{dry_run == true} force=#{force == true}" }
               monitors ||= path ? [] : Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors(request_identity: request_identity)
-              return ingest_monitors(monitors: [], owner: {}) if request_identity.equal?(PROCESS_CALL) && !path && monitors.empty?
+              if request_identity.equal?(Legion::Extensions::Knowledge::PROCESS_CALL) && !path && monitors.empty?
+                return ingest_monitors(monitors: [],
+                                       owner:    {})
+              end
 
               unless settings[:enabled] == true
                 log.debug('action=ingest_corpus status=skipped reason=disabled')
@@ -340,7 +344,7 @@ module Legion
           end
           private_class_method :monitor_path
 
-          def ingest_content(content:, source_type: :text, metadata: {}, request_identity: PROCESS_CALL, **)
+          def ingest_content(content:, source_type: :text, metadata: {}, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=ingest_content status=skipped reason=disabled')
@@ -372,7 +376,7 @@ module Legion
             end
           end
 
-          def ingest_file(file_path:, force: false, filter: true, request_identity: PROCESS_CALL, **)
+          def ingest_file(file_path:, force: false, filter: true, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=ingest_file status=skipped reason=disabled')

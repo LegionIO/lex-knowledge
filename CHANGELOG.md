@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.36] - 2026-12-26
+
+### Fixed
+- Forward scheduled actor arguments through the runner boundary so watcher paging, pacing, resume checkpoints and monitor-scoped maintenance health checks apply on timer ticks.
+- Require revocation `scope:` and `revision:` keywords, qualify the process-call sentinel across runners, require the Apollo local reference client, and use prescribed identity lookup forms.
+- Remove redundant delegation wrappers and prefix shared source-revision helpers to avoid mixin collisions.
+
+### Changed
+- Document the host `request_identity:` injection required for remote identity gating.
+
 ## [0.6.35] - 2026-12-26
 
 ### Fixed
@@ -50,7 +60,7 @@
 ## [0.6.28] - 2026-12-24
 
 ### Added
-- Set `actors.watcher_page_size` above zero to start the watcher immediately and process a bounded page per monitor. A separate `watcher_entry_limit` bounds traversal through folders with few matching files.
+- Process a bounded page per monitor; the first timer tick occurs at startup. A separate `watcher_entry_limit` bounds traversal through folders with few matching files.
 - Resume from a private position scoped to the owner, directory and filters. Save each page’s confirmed receipts before advancing. Verify removals in bounded groups only after a completed walk.
 
 ## [0.6.27] - 2026-12-24

@@ -15,7 +15,7 @@ module Legion
 
           module_function
 
-          def detect_orphans(path:, request_identity: PROCESS_CALL, **)
+          def detect_orphans(path:, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=detect_orphans status=skipped reason=disabled')
@@ -37,7 +37,7 @@ module Legion
             end
           end
 
-          def cleanup_orphans(path:, dry_run: true, request_identity: PROCESS_CALL, **)
+          def cleanup_orphans(path:, dry_run: true, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=cleanup_orphans status=skipped reason=disabled')
@@ -95,7 +95,7 @@ module Legion
           end
           private_class_method :archive_orphans
 
-          def reindex(path:, request_identity: PROCESS_CALL, **)
+          def reindex(path:, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               # Let the scan commit checkpoints only after each file succeeds.
               log.debug('action=reindex status=started')
@@ -108,7 +108,7 @@ module Legion
             end
           end
 
-          def health(path: nil, request_identity: PROCESS_CALL, **)
+          def health(path: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=health status=skipped reason=disabled')
@@ -150,7 +150,7 @@ module Legion
             end
           end
 
-          def quality_report(limit: nil, request_identity: PROCESS_CALL, **)
+          def quality_report(limit: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=quality_report status=skipped reason=disabled')

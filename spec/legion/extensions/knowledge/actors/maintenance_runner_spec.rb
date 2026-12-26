@@ -30,6 +30,19 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::MaintenanceRunner do
     expect(instance.enabled?).to be false
   end
 
+  it 'forwards the monitor path through the host runner boundary' do
+    monitor = { path: '/tmp/docs' }
+    allow(Legion::Extensions::Knowledge::Runners::Monitor).to receive(:resolve_monitors).and_return([monitor])
+    expect(Legion::Runner).to receive(:run).with(
+      runner_class:  Legion::Extensions::Knowledge::Runners::Maintenance,
+      function:      'health',
+      args:          { path: '/tmp/docs' },
+      check_subtask: false,
+      generate_task: false
+    ).and_return(:dispatched)
+    expect(described_class.allocate.runner).to eq(:dispatched)
+  end
+
   it 'does not dispatch an empty schedule even if the timer has started' do
     actor = described_class.allocate
     Legion::Settings.with_overlay(extensions: { knowledge: { monitors: [], corpus_path: nil } }) do

@@ -43,8 +43,8 @@ module Legion
 
           module_function
 
-          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, source_labels: nil,
-                    **)
+          def query(question:, top_k: nil, synthesize: true, expand_neighbors: false, neighbor_radius: nil,
+                    request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, source_labels: nil, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=query status=skipped reason=disabled')
@@ -255,10 +255,6 @@ module Legion
           end
           private_class_method :candidate_limit
 
-          def private_entries(principal_id:)
-            Legion::Extensions::Knowledge::Helpers::CorpusReceipts.private_entries(principal_id: principal_id)
-          end
-          private_class_method :private_entries
 
           # Apollo's public search formatter omits source_context. Resolve IDs
           # in one owner-filtered batch before returning or synthesizing text.
@@ -319,7 +315,7 @@ module Legion
           def receipt_neighbors(context:, radius:, principal_id:, receipts:)
             positions = receipts.neighbors(context: context, radius: radius)
             ids = positions.map { |position| position[:entry_id] }
-            records = private_entries(principal_id: principal_id).where(id: ids).to_hash(:id)
+            records = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.private_entries(principal_id: principal_id).where(id: ids).to_hash(:id)
             positions.filter_map do |position|
               entry = records[position[:entry_id]]
               next unless entry
@@ -341,7 +337,7 @@ module Legion
             center = context[:chunk_index].to_i
             window = { source.get_text('source_file') => context[:source_file], index => (center - radius)..(center + radius) }
             window[source.get_text('heading')] = context[:heading] if context[:heading]
-            private_entries(principal_id: principal_id).where(window).order(index).filter_map do |entry|
+            Legion::Extensions::Knowledge::Helpers::CorpusReceipts.private_entries(principal_id: principal_id).where(window).order(index).filter_map do |entry|
               row = chunk_from_entry(entry)
               candidate = chunk_context(row)
               next if candidate[:manifest_id] || candidate[:retired]

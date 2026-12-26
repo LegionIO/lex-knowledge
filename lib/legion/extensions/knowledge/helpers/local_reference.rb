@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/apollo/local/reference'
 require 'legion/extensions/knowledge/settings'
 require 'legion/settings/helper'
 require 'legion/logging/helper'
@@ -43,8 +44,7 @@ module Legion
                   return []
                 end
 
-                # The local approval provider is optional for corpus-only installations.
-                unless defined?(Legion::Apollo::Local::Reference) && reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
+                unless reference.instance_of?(Legion::Apollo::Local::Reference) && reference.frozen?
                   log.debug('action=match_reference status=skipped reason=missing_grant')
                   return []
                 end

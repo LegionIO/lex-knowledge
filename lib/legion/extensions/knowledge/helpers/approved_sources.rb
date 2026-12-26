@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/apollo/local/reference'
 require 'legion/extensions/knowledge/helpers/approval_file'
 require 'legion/extensions/knowledge/helpers/source_revision'
 
@@ -23,26 +24,28 @@ module Legion
             # record does not grant access or modify any process configuration.
             def approval(agent_id:, scope:, path:, approved: false, purpose: :reference, sha256: nil, expires_at: nil, **)
               with_log_context(__method__) do
-                unless approved.equal?(true) && available? && valid_scope?(agent_id: agent_id, scope: scope)
+                unless approved.equal?(true) && available? && source_revision_valid_scope?(agent_id: agent_id, scope: scope)
                   log.debug('action=prepare_approval status=denied')
                   return
                 end
-                unless valid_path?(path: path, purpose: purpose.to_s) && unexpired?(expires_at: expires_at) && (sha256.nil? || digest?(value: sha256))
+                unless source_revision_valid_path?(path: path, purpose: purpose.to_s) &&
+                       source_revision_unexpired?(expires_at: expires_at) &&
+                       (sha256.nil? || source_revision_digest?(value: sha256))
                   log.debug('action=prepare_approval status=invalid')
                   return
                 end
 
                 row = { agent_id: agent_id, scope: scope, path: path, purpose: purpose.to_s, approved: true, expires_at: expires_at }.compact
-                metadata = snapshot(row: row)
+                metadata = source_revision_snapshot(row: row)
                 candidate = read_file(row: metadata) do |text, stat|
                   hash = Digest::SHA256.hexdigest(text)
                   next if sha256 && sha256 != hash
 
-                  reference = grant(scope: metadata[:scope], text: text, sha256: hash)
+                  reference = Legion::Apollo::Local::Reference.approve(scope: metadata[:scope], content: text, sha256: hash, approved: true)
                   next unless reference
 
                   binding = metadata.merge(sha256: hash.freeze, document_id: reference.id, approval_id: SecureRandom.hex(32).freeze)
-                  binding.merge(revision: revision_digest(row: binding, stat: stat)).freeze
+                  binding.merge(revision: source_revision_revision_digest(row: binding, stat: stat)).freeze
                 end
                 log.debug { "action=prepare_approval status=#{candidate ? :ready : :unavailable}" }
                 candidate
@@ -62,9 +65,9 @@ module Legion
 
                 sources = rows.filter_map do |row|
                   read_file(row: row) do |text, stat|
-                    next unless valid_revision?(row: row, stat: stat)
+                    next unless source_revision_valid_revision?(row: row, stat: stat)
 
-                    reference = grant(scope: row[:scope], text: text, sha256: row[:sha256])
+                    reference = Legion::Apollo::Local::Reference.approve(scope: row[:scope], content: text, sha256: row[:sha256], approved: true)
                     [reference, row[:revision]] if reference && reference.id == row[:document_id]
                   end
                 end
@@ -80,7 +83,7 @@ module Legion
             def current_revisions(agent_id:, scope:, purpose: :reference, **)
               with_log_context(__method__) do
                 active = bindings(agent_id: agent_id, scope: scope, purpose: purpose.to_s).each_with_object({}) do |row, revisions|
-                  revisions[row[:document_id]] ||= row[:revision] if current_record?(row: row)
+                  revisions[row[:document_id]] ||= row[:revision] if source_revision_current_record?(row: row)
                 end.freeze
                 log.debug { "action=current_revisions current=#{active.size}" }
                 active
@@ -92,18 +95,17 @@ module Legion
             end
 
             def current?(agent_id:, scope:, document_id:, purpose: :reference, **)
-              digest?(value: document_id) && current_ids(agent_id: agent_id, scope: scope, purpose: purpose).include?(document_id)
+              source_revision_digest?(value: document_id) && current_ids(agent_id: agent_id, scope: scope, purpose: purpose).include?(document_id)
             end
 
             private
 
             def available?
-              # Apollo is optional for standalone corpus-only installations.
-              settings[:enabled] == true && !defined?(Legion::Apollo::Local::Reference).nil?
+              settings[:enabled] == true
             end
 
             def bindings(agent_id:, scope:, purpose:)
-              return [] unless available? && valid_scope?(agent_id: agent_id, scope: scope)
+              return [] unless available? && source_revision_valid_scope?(agent_id: agent_id, scope: scope)
 
               rows = settings[:approved_sources]
               limit = settings[:approved_source_limit]
@@ -121,36 +123,32 @@ module Legion
 
             def unique_bindings(rows:)
               rows.group_by { |row| row[:path] }.values.filter_map do |group|
-                next unless group.one? && valid_record?(row: group.first)
+                next unless group.one? && source_revision_valid_record?(row: group.first)
 
-                row = snapshot(row: group.first)
-                row if unexpired?(expires_at: row[:expires_at])
+                row = source_revision_snapshot(row: group.first)
+                row if source_revision_unexpired?(expires_at: row[:expires_at])
               end
-            end
-
-            def grant(scope:, text:, sha256:)
-              Legion::Apollo::Local::Reference.approve(scope: scope, content: text, sha256: sha256, approved: true)
             end
 
             def read_file(row:)
               path = row.fetch(:path)
-              before = file_stat(path: path)
+              before = source_revision_file_stat(path: path)
               return unless before
-              return if row.key?(:revision) && !valid_revision?(row: row, stat: before)
+              return if row.key?(:revision) && !source_revision_valid_revision?(row: row, stat: before)
 
               ::File.open(path, ::File::RDONLY | ::File::NOFOLLOW | ::File::NONBLOCK) do |file|
-                next unless file.stat.file? && fingerprint(stat: file.stat) == fingerprint(stat: before)
+                next unless file.stat.file? && source_revision_fingerprint(stat: file.stat) == source_revision_fingerprint(stat: before)
 
                 text = file.binmode.read(before.size + 1)
                 next unless text && text.bytesize == before.size
 
-                after = file_stat(path: path)
-                next unless after && fingerprint(stat: after) == fingerprint(stat: before)
+                after = source_revision_file_stat(path: path)
+                next unless after && source_revision_fingerprint(stat: after) == source_revision_fingerprint(stat: before)
 
                 yield text, after
               end
             rescue IOError, SystemCallError => e
-              handle_exception(redact(error: e, path: path), level: :warn, operation: 'knowledge.approved_sources.read')
+              handle_exception(source_revision_redact(error: e, path: path), level: :warn, operation: 'knowledge.approved_sources.read')
               nil
             end
           end

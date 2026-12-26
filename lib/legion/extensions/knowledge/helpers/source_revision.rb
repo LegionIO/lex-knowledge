@@ -33,48 +33,48 @@ module Legion
 
           private
 
-          def valid_record?(row:)
+          def source_revision_valid_record?(row:)
             return false unless row.is_a?(Hash) && (row.keys - FIELDS).empty? && row[:approved].equal?(true)
             return false unless valid_scope?(agent_id: row[:agent_id], scope: row[:scope]) && valid_path?(path: row[:path], purpose: row[:purpose])
             return false unless row[:expires_at].nil? || row[:expires_at].instance_of?(String)
 
-            row.values_at(:sha256, :revision, :document_id, :approval_id).all? { |value| digest?(value: value) }
+            row.values_at(:sha256, :revision, :document_id, :approval_id).all? { |value| source_revision_digest?(value: value) }
           end
 
-          def current_record?(row:)
-            return false unless valid_record?(row: row) && unexpired?(expires_at: row[:expires_at])
+          def source_revision_current_record?(row:)
+            return false unless source_revision_valid_record?(row: row) && source_revision_unexpired?(expires_at: row[:expires_at])
 
-            stat = file_stat(path: row[:path])
-            stat && valid_revision?(row: row, stat: stat)
+            stat = source_revision_file_stat(path: row[:path])
+            stat && source_revision_valid_revision?(row: row, stat: stat)
           end
 
-          def snapshot(row:)
+          def source_revision_snapshot(row:)
             row.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
           end
 
-          def valid_scope?(agent_id:, scope:)
-            return false unless valid_string?(value: agent_id, bytes: 512) && digest?(value: scope)
+          def source_revision_valid_scope?(agent_id:, scope:)
+            return false unless source_revision_valid_string?(value: agent_id, bytes: 512) && source_revision_digest?(value: scope)
 
             !%w[default anonymous unknown].include?(agent_id.strip.downcase) && !agent_id.strip.empty?
           end
 
-          def valid_string?(value:, bytes:)
+          def source_revision_valid_string?(value:, bytes:)
             value.instance_of?(String) && value.bytesize.between?(1, bytes) && value.valid_encoding? &&
               (value.encoding == Encoding::UTF_8 || value.ascii_only?) && !value.match?(/[[:cntrl:]]/)
           end
 
-          def digest?(value:)
+          def source_revision_digest?(value:)
             value.instance_of?(String) && value.ascii_only? && DIGEST.match?(value)
           end
 
-          def valid_path?(path:, purpose:)
+          def source_revision_valid_path?(path:, purpose:)
             extensions = FORMATS[purpose]
-            return false unless extensions && valid_string?(value: path, bytes: 4096)
+            return false unless extensions && source_revision_valid_string?(value: path, bytes: 4096)
 
             ::File.absolute_path?(path) && ::File.absolute_path(path) == path && extensions.include?(::File.extname(path).downcase)
           end
 
-          def unexpired?(expires_at:)
+          def source_revision_unexpired?(expires_at:)
             return true if expires_at.nil?
             return false unless expires_at.instance_of?(String) && expires_at.ascii_only?
 
@@ -84,7 +84,7 @@ module Legion
             ::Time.iso8601(expires_at) > ::Time.now
           end
 
-          def file_stat(path:)
+          def source_revision_file_stat(path:)
             limit = settings[:approved_source_bytes]
             return unless limit.is_a?(Integer) && limit.between?(1, Legion::Extensions::Knowledge::MAX_APPROVED_BYTES)
             return unless ::File.file?(path) && ::File.realpath(path) == path
@@ -92,28 +92,28 @@ module Legion
             stat = ::File.lstat(path)
             stat if stat.file? && stat.owned? && stat.nlink == 1 && stat.mode.nobits?(0o022) && stat.size.between?(1, limit) && stat.readable?
           rescue IOError, SystemCallError => e
-            handle_exception(redact(error: e, path: path), level: :warn, operation: 'knowledge.approved_sources.stat')
+            handle_exception(source_revision_redact(error: e, path: path), level: :warn, operation: 'knowledge.approved_sources.stat')
             nil
           end
 
-          def redact(error:, path:)
+          def source_revision_redact(error:, path:)
             return error unless error.message.include?(path)
 
             error.exception(error.message.gsub(path, '[approved source]'))
           end
 
-          def fingerprint(stat:)
+          def source_revision_fingerprint(stat:)
             [stat.dev, stat.ino, stat.size, stat.mtime.to_r.to_s, stat.ctime.to_r.to_s]
           end
 
-          def revision_digest(row:, stat:)
+          def source_revision_revision_digest(row:, stat:)
             # A same-byte replacement is still a different operator approval.
             fields = row.values_at(:agent_id, :scope, :purpose, :path, :sha256, :document_id, :expires_at, :approval_id)
-            Digest::SHA256.hexdigest(json_dump([fields, fingerprint(stat: stat)])).freeze
+            Digest::SHA256.hexdigest(json_dump([fields, source_revision_fingerprint(stat: stat)])).freeze
           end
 
-          def valid_revision?(row:, stat:)
-            row[:revision] == revision_digest(row: row, stat: stat)
+          def source_revision_valid_revision?(row:, stat:)
+            row[:revision] == source_revision_revision_digest(row: row, stat: stat)
           end
         end
       end

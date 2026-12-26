@@ -13,7 +13,7 @@ module Legion
 
           module_function
 
-          def resolve_monitors(request_identity: PROCESS_CALL, **)
+          def resolve_monitors(request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             unless Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
               log.warn('action=resolve_monitors status=skipped reason=identity_required')
               return []
@@ -31,7 +31,7 @@ module Legion
             []
           end
 
-          def add_monitor(path:, extensions: nil, label: nil, request_identity: PROCESS_CALL, **)
+          def add_monitor(path:, extensions: nil, label: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=add_monitor status=skipped reason=disabled')
@@ -72,7 +72,7 @@ module Legion
             end
           end
 
-          def remove_monitor(identifier:, request_identity: PROCESS_CALL, **)
+          def remove_monitor(identifier:, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
               unless authorized
@@ -96,7 +96,7 @@ module Legion
             end
           end
 
-          def list_monitors(request_identity: PROCESS_CALL, **)
+          def list_monitors(request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
               unless authorized
@@ -110,7 +110,7 @@ module Legion
             end
           end
 
-          def monitor_status(request_identity: PROCESS_CALL, **)
+          def monitor_status(request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               authorized = Legion::Extensions::Knowledge::Helpers::CorpusIdentity.process_owner?(request_identity: request_identity)
               unless authorized

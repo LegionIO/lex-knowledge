@@ -52,7 +52,7 @@ module Legion
 
           def grant!(row:, owner:, **)
             with_log_context(__method__) do
-              unless settings[:enabled] == true && digest?(value: owner) && current_record?(row: row)
+              unless settings[:enabled] == true && source_revision_digest?(value: owner) && source_revision_current_record?(row: row)
                 log.debug('action=grant_source status=denied')
                 return false
               end
@@ -95,10 +95,10 @@ module Legion
 
           # Compare inside the writer lock so a delayed rollback or withdrawal
           # cannot revoke another project or a newly issued replacement.
-          def revoke!(agent_id:, owner:, path:, purpose:, scope: nil, revision: nil, **)
+          def revoke!(agent_id:, owner:, scope:, path:, purpose:, revision:, **)
             with_log_context(__method__) do
               key = selection(agent_id: agent_id, owner: owner, scope: scope, path: path, purpose: purpose.to_s)
-              unless key && digest?(value: revision)
+              unless key && source_revision_digest?(value: revision)
                 log.debug('action=revoke_source status=denied')
                 return false
               end
@@ -117,7 +117,7 @@ module Legion
           # callable by a restarted erasure job after reads have been barred.
           def erase_owner!(agent_id:, owner:, **)
             with_log_context(__method__) do
-              unless valid_scope?(agent_id: agent_id, scope: owner)
+              unless source_revision_valid_scope?(agent_id: agent_id, scope: owner)
                 log.debug('action=erase_approvals status=denied')
                 return false
               end
@@ -133,10 +133,10 @@ module Legion
           private
 
           def selection(agent_id:, owner:, scope:, path:, purpose:)
-            return unless digest?(value: owner) && valid_scope?(agent_id: agent_id, scope: scope)
-            return unless valid_path?(path: path, purpose: purpose) && ::File.directory?(@directory)
+            return unless source_revision_digest?(value: owner) && source_revision_valid_scope?(agent_id: agent_id, scope: scope)
+            return unless source_revision_valid_path?(path: path, purpose: purpose) && ::File.directory?(@directory)
 
-            key = snapshot(row: { agent_id: agent_id, scope: scope, path: path, purpose: purpose })
+            key = source_revision_snapshot(row: { agent_id: agent_id, scope: scope, path: path, purpose: purpose })
             key if independent?(key: key)
           end
 
@@ -148,7 +148,7 @@ module Legion
           end
 
           def valid_entry?(entry:)
-            entry.is_a?(Hash) && entry.size == 2 && digest?(value: entry[:owner]) && valid_record?(row: entry[:row])
+            entry.is_a?(Hash) && entry.size == 2 && source_revision_digest?(value: entry[:owner]) && source_revision_valid_record?(row: entry[:row])
           end
 
           def read_entries(erasing: false)
@@ -188,7 +188,7 @@ module Legion
             ::File.lstat(path)
             false
           rescue Errno::ENOENT => e
-            handle_exception(redact(error: e, path: path), level: :warn, operation: 'knowledge.approval_file.already_absent')
+            handle_exception(source_revision_redact(error: e, path: path), level: :warn, operation: 'knowledge.approval_file.already_absent')
             true
           end
 
@@ -216,7 +216,7 @@ module Legion
               yield directory
             end
           rescue SystemCallError, IOError => e
-            handle_exception(redact(error: e, path: @base), level: :warn, operation: 'knowledge.approval_file.access')
+            handle_exception(source_revision_redact(error: e, path: @base), level: :warn, operation: 'knowledge.approval_file.access')
             nil
           end
 
