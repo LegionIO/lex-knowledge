@@ -4,46 +4,53 @@ module Legion
   module Extensions
     module Knowledge
       module Actor
-        class MaintenanceRunner < Legion::Extensions::Actors::Every # rubocop:disable Legion/Extension/EveryActorRequiresTime
+        class MaintenanceRunner < Legion::Extensions::Actors::Every
           include Legion::Logging::Helper
           include Legion::Settings::Helper
 
-          def runner_class    = 'Legion::Extensions::Knowledge::Runners::Maintenance'
-          def runner_function = 'health'
-          def check_subtask?  = false
-          def generate_task?  = false
+          def runner_class(**)    = Legion::Extensions::Knowledge::Runners::Maintenance
+          def function(**)        = 'health'
+          def check_subtask?(**)  = false
+          def generate_task?(**)  = false
 
-          def time
-            settings[:actors][:maintenance_interval]
+          # Every can already be running when the monitor list becomes empty.
+          def runner(**)
+            unless enabled?
+              log.debug('action=maintenance_runner status=idle')
+              return
+            end
+
+            log.debug('action=maintenance_runner status=dispatching')
+            with_log_context(function) do
+              Legion::Runner.run(runner_class: runner_class, function: function, args: args,
+                                 check_subtask: check_subtask?, generate_task: generate_task?)
+            end
           rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.time')
-            21_600
+            handle_exception(e)
           end
 
-          def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            return true if corpus_path && !corpus_path.empty?
+          def time(**)
+            actors = settings[:actors]
+            raise ArgumentError, 'knowledge.actors must be a hash' unless actors.is_a?(Hash)
 
-            Runners::Monitor.resolve_monitors.any?
-          rescue StandardError => e
+            seconds = actors[:maintenance_interval]
+            return seconds if (seconds.is_a?(Integer) || seconds.is_a?(Float)) && seconds.positive? && seconds.to_f.finite?
+
+            raise ArgumentError, 'knowledge.actors.maintenance_interval must be a finite positive number of seconds'
+          end
+
+          def enabled?(**) # rubocop:disable Legion/Extension/ActorEnabledSideEffects
+            settings[:enabled] == true && Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.any?
+          rescue IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.enabled')
             false
           end
 
-          def args
-            path = corpus_path
-            return { path: path } if path && !path.empty?
+          def args(**)
+            path = settings[:corpus_path]
+            return { path: ::File.expand_path(path) } unless path.to_s.strip.empty?
 
-            monitors = Runners::Monitor.resolve_monitors
-            monitors.any? ? { path: monitors.first[:path] } : { path: nil }
-          end
-
-          private
-
-          def corpus_path
-            settings[:corpus_path]
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.corpus_path')
-            nil
+            { path: Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.first&.fetch(:path) }
           end
         end
       end

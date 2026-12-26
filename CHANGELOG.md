@@ -1,5 +1,164 @@
 # Changelog
 
+## [0.6.36] - 2026-12-26
+
+### Fixed
+- Forward scheduled actor arguments through the runner boundary so watcher paging, pacing, resume checkpoints and monitor-scoped maintenance health checks apply on timer ticks.
+- Require revocation `scope:` and `revision:` keywords, qualify the process-call sentinel across runners, require the Apollo local reference client, and use prescribed identity lookup forms.
+- Remove redundant delegation wrappers and prefix shared source-revision helpers to avoid mixin collisions.
+
+### Changed
+- Document the host `request_identity:` injection required for remote identity gating.
+
+## [0.6.35] - 2026-12-26
+
+### Fixed
+- Checkpoint privacy-refused revisions as skipped so the scheduled watcher stops re-parsing and re-warning unchanged private content. Corrected or replaced revisions are still re-evaluated, while other ingest behavior is unchanged.
+
+## [0.6.34] - 2026-12-24
+
+### Fixed
+- Count current eligible files for monitor status from filesystem metadata. Avoid reading and hashing every document during a status request. Ingestion keeps the same filters, progress checks and checksums.
+
+## [0.6.33] - 2026-12-24
+
+### Fixed
+- Report failed retrievals and the reason for ambiguous filenames in both query logs. Distinguish unavailable retrieval from a completed search with zero hits. The response contract and source checks are unchanged.
+
+## [0.6.32] - 2026-12-24
+
+### Fixed
+- Leave scheduled corpus watcher callbacks idle during host shutdown or when the host disallows extension dispatch, before resolving monitors or entering the task runner.
+
+## [0.6.31] - 2026-12-24
+
+### Fixed
+- Check every passage against the public Apollo client policy before deduplication, filtering or embedding. A denied revision reports `private_gaia_state` and keeps the previous receipt. The watcher can continue to later files without sending the rejected revision to a model on each pass.
+- Report invalid UTF-8 in Markdown or plain text as a per-file extraction failure. Keep the previous revision until the source is corrected.
+
+### Changed
+- Require `legion-apollo` 0.5.15 or later for the policy check. The `lex-apollo` service remains optional for scans.
+
+## [0.6.30] - 2026-12-24
+
+### Fixed
+- Preserve case and whitespace in indexed passage keys. Verify the stored bytes before returning passages, adjacent chunks or excerpts. Older shared entries can cite only their original recorded occurrence until the affected file is imported again.
+- Reject ambiguous filenames before ranking, after a concurrent publication and when rechecking a saved citation. A scoped lookup returns no passages, skips synthesis and reports `metadata.retrieval_error` as `ambiguous_source_label`.
+- Keep unmonitored roots discoverable when separately imported files contain identical text. Monitored documents can still share identical passages.
+
+## [0.6.29] - 2026-12-24
+
+### Fixed
+- Checkpoint explicit file imports without scanning siblings. A later corpus scan reuses the file's receipt.
+- Publish completed revisions through Apollo's `is_latest` flag. Preserve the original evidence and shared chunks, retry interrupted publications and restore the last confirmed checkpoint on a failed visibility update.
+- Keep historical results from consuming the requested passage count. Apollo 0.4.57 filters before ranking. Older installations receive one bounded lookup and Knowledge verifies the returned receipts before applying `top_k`.
+
+### Added
+- Narrow retrieval and synthesis to exact file basenames with `source_labels`. File results include the current `source_label`.
+- Allow an authenticated host to check stored citations with `CorpusReceipts.current_sources?`. An optional private verification block can receive exact, digest-checked excerpts. Set `query.source_label_limit` to lower the default eight-item budget.
+
+## [0.6.28] - 2026-12-24
+
+### Added
+- Process a bounded page per monitor; the first timer tick occurs at startup. A separate `watcher_entry_limit` bounds traversal through folders with few matching files.
+- Resume from a private position scoped to the owner, directory and filters. Save each page’s confirmed receipts before advancing. Verify removals in bounded groups only after a completed walk.
+
+## [0.6.27] - 2026-12-24
+
+### Added
+- Give each monitor an optional `exclude` list for file names and relative paths. Skip matching directories before opening them and files before hashing, parsing or embedding.
+
+### Fixed
+- Apply the monitor’s extension and exclusion rules to watcher runs, status and health checks. Keep previous checkpoints when a narrower filter omits a file.
+
+## [0.6.26] - 2026-12-23
+
+### Fixed
+- Declare the Knowledge retrieval and query tools with a required question, integer limits and Boolean options. The host supplies identity independently of tool inputs.
+- Report the retrieval outcome in `metadata.retrieval_status`. Keep empty results distinct from an unavailable plugin or failed lookup. Skip answer generation when retrieval fails.
+
+## [0.6.25] - 2026-12-22
+
+### Added
+- Emit a native `gaia_llm_call` log immediately before filtering, embedding and answer synthesis. A batch produces one event. Skipped work produces none.
+- Trace Knowledge runs and direct GAIA reference checks through Legion's native logger. Separate previews, processed files, confirmed Apollo writes and saved checkpoints. Report skipped work, unavailable services and partial failures with operation names and counts.
+
+## [0.6.24] - 2026-12-22
+
+### Fixed
+- Store inline HTTP text and resolve duplicate chunks under the signed-in person's private principal. Use that principal for quality reports.
+- Require the process owner for HTTP file ingestion, scans, monitor changes and maintenance, including previews. Reject missing or unmapped identities before reading the source. Keep scheduled jobs and trusted in-process calls on their existing owner.
+
+## [0.6.23] - 2026-12-22
+
+### Added
+- Record confirmed Apollo IDs and occurrence coordinates in the private corpus manifest. Return current source IDs and revision citations, including shared chunks.
+- Resolve current, explicitly approved local document revisions for one GAIA agent, relationship, project and purpose. Keep JSON release checks separate from text references.
+- Persist owner-managed approval metadata with restrictive permissions and atomic updates. Recheck expiry, identity, file revisions and revocation at use. Forget only the requested agent and relationship, including interrupted updates.
+
+### Fixed
+- Leave signed corpus requests unmapped while Data is offline or its identity models are missing or bound to a previous connection. Use the Knowledge monitor registry directly for citation and cleanup checks.
+- Keep prior complete revisions visible when a replacement is interrupted. Reject unconfirmed publication, incomplete walks and changed mounts. Recheck ownership and protect shared chunks during cleanup.
+- Search Apollo's normalized and legacy document tags, restore scoped source metadata, and keep neighboring chunks within their own section and revision.
+- Honor disabled Knowledge settings on manual work. Resolve authenticated callers through their actual identity instead of inheriting the daemon's private access.
+- Mark filtering and synthesis as system work. Keep retrieval metrics separate from explicitly rated feedback and use the host's keyword event contract.
+- Limit withdrawals to the exact selected project and approval revision. A delayed command cannot withdraw a newer approval for the same path.
+- Honor disabled Knowledge settings before reading any local reference. Reject linked aliases that could expose private approval metadata through corpus ingestion.
+
+## [0.6.22] - 2026-12-21
+
+### Added
+- `LocalReference.goal_support` lets a planner check an approved revision in the current relationship and project. It returns only the opaque revision ID and the number of distinct matching cues.
+
+### Fixed
+- Read synthesized answers from the native one-shot LLM response's `message[:content]`. A missing content field raises a contract error.
+- Use `extensions.knowledge.chunker.chars_per_token` for split boundaries, paragraph overlap and token counts. The default remains four characters per token.
+- Use the namespaced Apollo entry and access log models for duplicate checks, neighboring chunks and maintenance. Include document chunks that Apollo stores as observations, while excluding archived chunks and retirement notices.
+- Keep cleanup within the selected directory and principal. Refuse to archive from an absent or unreadable manifest, and retain checkpoints for completed files during reindexing.
+- Load Knowledge defaults before standalone reference lookups and preserve configured values across reloads. Honor disabled timers, custom scan extensions, the manifest directory and paragraph overlap.
+- Load the installed Word and PDF extraction handlers on first use. Use the host LLM helper for synthesis and propagate programming errors.
+
+### Changed
+- Require Data 1.11.8 or later for SQLite embedding storage and Settings 1.4.5 or later for explicit arrays and reloads.
+
+## [0.6.21] - 2026-12-20
+
+### Fixed
+- Let scheduled scans stop between operations when a monitor is removed. Add optional pacing across directories for file reads, embedding requests, duplicate checks and writes.
+
+## [0.6.20] - 2026-12-19
+
+### Fixed
+- Skip temporary Word owner files (`~$*.docx`) during corpus scans so opening a document no longer causes a ZIP extraction failure.
+
+## [0.6.19] - 2026-12-19
+
+### Fixed
+- Install the `docx` reader with Knowledge so the default corpus scan can extract Word documents through `Legion::Data::Extract`.
+
+## [0.6.18] - 2026-12-19
+
+### Fixed
+- Check distinct chunk hashes in bounded batches for the current owner. Request the configured embedding width and send Apollo each vector with its matching provenance.
+- Recognize shorter hashes padded by PostgreSQL so retries only embed missing chunks.
+- Stop scans between operations on shutdown. Keep failed and interrupted files eligible for retry, preserve completed files, and report extraction, embedding and write failures.
+
+## [0.6.17] - 2026-12-18
+
+### Fixed
+- Bind corpus chunks, retirement notices, duplicate checks and scan manifests to the host principal. Refuse unowned writes before reading or embedding files. Scope local lookups and maintenance to the same owner.
+- Call Apollo’s content hash with its required keyword. Return failed monitor counts and preserve totals from successful directories if a scan fails.
+- Split long paragraphs one chunk at a time without allocating a character array for the entire paragraph.
+- Leave the watcher and maintenance timers idle with no configured corpus. A pathless ingestion uses the configured monitors and reports zero work for an empty list.
+- Expand home-relative monitor paths and honor each directory's file types during ingestion. Skip symbolic links and preserve the manifest when a directory is offline.
+
+### Added
+- Retrieve bounded verbatim excerpts from an explicitly approved, scope-matched local reference. Preserve section, paragraph and line locations across multilingual searches without file access, model calls or ingestion.
+
+### Changed
+- Keep all extension defaults in the Knowledge entry point. The watcher, maintenance runner and local reference matcher read the settings supplied by the host.
+- Make `Legion::Extensions::Knowledge::Helpers::LocalReference.matches` stateless and read validated cue, passage and window limits from `extensions.knowledge.local_reference` on each lookup. Existing defaults and scope checks remain in effect.
+
 ## [0.6.15] - 2026-05-07
 
 ### Fixed

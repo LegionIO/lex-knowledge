@@ -55,14 +55,62 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Chunker do
 
     it 'delegates to Apollo::Helpers::Writeback.content_hash when defined' do
       writeback = Module.new do
-        def self.content_hash(content)
+        def self.content_hash(content:, **)
           "apollo-#{Digest::MD5.hexdigest(content.to_s)}"[0, 32]
         end
       end
       stub_const('Legion::Extensions::Apollo::Helpers::Writeback', writeback)
       result = chunker.chunk(sections: [section])
-      expected = writeback.content_hash(result.first[:content])
+      expected = writeback.content_hash(content: result.first[:content])
       expect(result.first[:content_hash]).to eq(expected)
+    end
+
+    it 'keeps a long unbroken paragraph intact across multibyte chunk boundaries' do
+      text = 'ab文🙂é' * 1000
+      chunks = chunker.chunk(sections: [section.merge(content: text)], max_tokens: 30, overlap_tokens: 0)
+      expect(chunks.map { |chunk| chunk[:content] }.join).to eq(text)
+      expect(chunks.map { |chunk| chunk[:token_count] }).to all(be <= 30)
+      expect(chunks.map { |chunk| chunk[:chunk_index] }).to eq((0...chunks.size).to_a)
+    end
+
+    it 'honors configured paragraph overlap and lets an explicit zero disable it' do
+      body = section.merge(content: "abcdefghij\n\nklmnop")
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { max_tokens: 3, overlap_tokens: 1 } } }) do
+        expect(chunker.chunk(sections: [body]).map { |row| row[:content] }).to eq(%W[abcdefghij ghij\n\nklmnop])
+        expect(chunker.chunk(sections: [body], overlap_tokens: 0).map { |row| row[:content] }).to eq(%w[abcdefghij klmnop])
+      end
+    end
+
+    it 'rejects a nonpositive budget or negative overlap explicitly' do
+      expect { chunker.chunk(sections: [section], max_tokens: 0) }.to raise_error(ArgumentError, /max_tokens/)
+      expect { chunker.chunk(sections: [section], overlap_tokens: -1) }.to raise_error(ArgumentError, /overlap_tokens/)
+    end
+
+    it 'uses the configured character estimate for Unicode splits and reported token counts on each call' do
+      body = section.merge(content: 'a文🙂ék9界')
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: 2 } } }) do
+        chunks = chunker.chunk(sections: [body], max_tokens: 3, overlap_tokens: 0)
+        expect(chunks.map { |row| row.values_at(:content, :token_count) }).to eq([['a文🙂ék9', 3], ['界', 1]])
+      end
+      expect(chunker.chunk(sections: [body], max_tokens: 3)).to contain_exactly(include(content: body[:content], token_count: 2))
+    end
+
+    it 'uses the same estimate for overlap and honors zero in a nested override' do
+      body = section.merge(content: "abcdef\n\ng12")
+      Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: 2, max_tokens: 4, overlap_tokens: 1 } } }) do
+        expect(chunker.chunk(sections: [body]).last).to include(content: "ef\n\ng12", token_count: 4)
+        Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { overlap_tokens: 0 } } }) do
+          expect(chunker.chunk(sections: [body]).last).to include(content: 'g12', token_count: 2)
+        end
+      end
+    end
+
+    it 'rejects invalid estimates before splitting a section' do
+      [nil, false, 0, -1, 1.5, '2'].each do |invalid|
+        Legion::Settings.with_overlay(extensions: { knowledge: { chunker: { chars_per_token: invalid } } }) do
+          expect { chunker.chunk(sections: [section]) }.to raise_error(ArgumentError, /chunker\.chars_per_token/)
+        end
+      end
     end
 
     it 'assigns sequential chunk_index values starting at 0' do

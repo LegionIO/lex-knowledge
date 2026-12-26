@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest'
+require 'legion/extensions/knowledge/helpers/corpus_receipts'
 
 module Legion
   module Extensions
@@ -10,25 +11,33 @@ module Legion
           extend Legion::Logging::Helper
           extend Legion::Settings::Helper
 
-          CHARS_PER_TOKEN = 4
-
           module_function
 
-          def chunk(sections:, max_tokens: nil, overlap_tokens: nil)
-            resolved_max     = max_tokens     || settings[:chunker][:max_tokens]
-            resolved_overlap = overlap_tokens || settings[:chunker][:overlap_tokens]
+          def chunk(sections:, max_tokens: nil, overlap_tokens: nil, **)
+            limits = settings[:chunker]
+            raise ArgumentError, 'chunker must be a hash' unless limits.is_a?(Hash)
 
-            max_chars     = resolved_max * CHARS_PER_TOKEN
-            overlap_chars = resolved_overlap * CHARS_PER_TOKEN
+            resolved_max = max_tokens.nil? ? limits[:max_tokens] : max_tokens
+            resolved_overlap = overlap_tokens.nil? ? limits[:overlap_tokens] : overlap_tokens
+            chars_per_token = limits[:chars_per_token]
+
+            raise ArgumentError, 'chunker.max_tokens must be a positive integer' unless resolved_max.is_a?(Integer) && resolved_max.positive?
+            raise ArgumentError, 'chunker.overlap_tokens must be a nonnegative integer' unless resolved_overlap.is_a?(Integer) && resolved_overlap >= 0
+            raise ArgumentError, 'chunker.chars_per_token must be a positive integer' unless chars_per_token.is_a?(Integer) && chars_per_token.positive?
+
+            max_chars     = resolved_max * chars_per_token
+            overlap_chars = resolved_overlap * chars_per_token
 
             chunks = []
-            sections.each do |section|
-              chunks.concat(split_section(section, max_chars, overlap_chars))
+            sections.each_with_index do |section, index|
+              section = section.merge(section_index: index)
+              chunks.concat(split_section(section: section, max_chars: max_chars, overlap_chars: overlap_chars, chars_per_token: chars_per_token))
             end
+            log.debug { "action=chunk_sections sections=#{sections.size} chunks=#{chunks.size}" }
             chunks
           end
 
-          def split_section(section, max_chars, overlap_chars)
+          def split_section(section:, max_chars:, overlap_chars:, chars_per_token:, **)
             paragraphs = section[:content].split(/\n\n+/)
             chunks     = []
             buffer     = ''
@@ -41,49 +50,58 @@ module Legion
                 buffer = candidate
               else
                 unless buffer.empty?
-                  chunks << build_chunk(section, buffer, chunk_idx)
+                  chunks << build_chunk(section: section, content: buffer, index: chunk_idx, chars_per_token: chars_per_token)
                   chunk_idx += 1
-                  tail   = buffer.length > overlap_chars ? buffer[-overlap_chars..] : buffer
-                  buffer = tail.empty? ? para : "#{tail}\n\n#{para}"
                 end
 
                 if para.length > max_chars
-                  para.chars.each_slice(max_chars).with_index do |slice, i|
+                  para.each_char.each_slice(max_chars).with_index do |slice, i|
                     text = slice.join
-                    chunks << build_chunk(section, text, chunk_idx + i)
+                    chunks << build_chunk(section: section, content: text, index: chunk_idx + i, chars_per_token: chars_per_token)
                   end
-                  chunk_idx += (para.length.to_f / max_chars).ceil
+                  chunk_idx += para.length.ceildiv(max_chars)
                   buffer = ''
                 else
-                  buffer = para
+                  # A short paragraph can carry the previous chunk's tail only
+                  # when both the separator and the new paragraph still fit.
+                  keep = [overlap_chars, buffer.length, max_chars - para.length - 2].min
+                  buffer = keep.positive? ? "#{buffer[-keep..]}\n\n#{para}" : para
                 end
               end
             end
 
-            chunks << build_chunk(section, buffer, chunk_idx) unless buffer.empty?
+            chunks << build_chunk(section: section, content: buffer, index: chunk_idx, chars_per_token: chars_per_token) unless buffer.empty?
             chunks
           end
           private_class_method :split_section
 
-          # Hash must match Legion::Extensions::Apollo::Helpers::Writeback.content_hash
-          # so knowledge chunks deduplicate consistently with Apollo writeback and still
-          # fit older apollo_entries.content_hash columns fixed at MD5 length.
-          def build_chunk(section, content, index)
+          def build_chunk(section:, content:, index:, chars_per_token:, **)
             {
-              content:      content,
-              heading:      section[:heading],
-              section_path: section[:section_path],
-              source_file:  section[:source_file],
-              token_count:  (content.length.to_f / CHARS_PER_TOKEN).ceil,
-              chunk_index:  index,
-              content_hash: apollo_compatible_content_hash(content)
+              content:       content,
+              heading:       section[:heading],
+              section_path:  section[:section_path],
+              section_index: section[:section_index],
+              source_info:   section[:source_info],
+              source_file:   section[:source_file],
+              token_count:   content.length.ceildiv(chars_per_token),
+              chunk_index:   index,
+              content_hash:  content_key(content: content, source: section[:source_info])
             }
           end
           private_class_method :build_chunk
 
+          # Inline text keeps Apollo's normalized duplicate key. Indexed files
+          # need the exact passage bytes for quotation and receipt verification.
+          def content_key(content:, source:)
+            return apollo_compatible_content_hash(content) unless source && source[:manifest_id]
+
+            Legion::Extensions::Knowledge::Helpers::CorpusReceipts.passage_key(content: content, context: source)
+          end
+          private_class_method :content_key
+
           def apollo_compatible_content_hash(content)
             if defined?(Legion::Extensions::Apollo::Helpers::Writeback)
-              Legion::Extensions::Apollo::Helpers::Writeback.content_hash(content)
+              Legion::Extensions::Apollo::Helpers::Writeback.content_hash(content: content)
             else
               # Fallback when apollo isn't loaded - match its MD5+normalize semantics
               # so future apollo-backed lookups still work.
