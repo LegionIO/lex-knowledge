@@ -169,7 +169,8 @@ module Legion
             end
 
             # A manifest is a receipt for completed files. Keep the old digest
-            # when processing a changed file fails, so a later tick retries it.
+            # when processing a changed file fails, so a later tick retries it,
+            # except privacy refusals, which record_file! checkpoints as skipped.
             pending = (delta[:added] + delta[:changed]).to_set
             stop_reasons = %i[stopping storage_unavailable]
             isolated = Legion::Extensions::Knowledge::Runners::Monitor.resolve_monitors.none? { |monitor| monitor[:path] == root }
@@ -219,6 +220,12 @@ module Legion
               result[:success] = false
               result[:error] = file[:error]
               result[:files_failed] += 1
+              # A privacy refusal rejects the revision, not the write. Checkpoint
+              # the digest as skipped so the watcher stops retrying unchanged
+              # private content; a new revision still fails the diff and rechecks.
+              if file[:error] == :private_gaia_state
+                completed[entry[:path]] = entry.merge(skip_reason: 'private_gaia_state', expected: 0, filtered: 0, occurrences: [])
+              end
             else
               completed[entry[:path]] = file[:receipt] ? entry.merge(file[:receipt], mtime: entry[:mtime].to_s) : entry
             end

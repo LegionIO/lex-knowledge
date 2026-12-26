@@ -152,21 +152,23 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'scheduled pages'
     expect(described_class).not_to receive(:llm_embed_batch)
     expect(described_class).not_to receive(:missing_chunks)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
-    2.times do
-      expect(page).to include(success: false, error: :private_gaia_state, files_failed: 1, chunks_failed: 1, chunks_created: 0)
-    end
+    expect(page).to include(success: false, error: :private_gaia_state, files_failed: 1, chunks_failed: 1, chunks_created: 0)
+    expect(page).to include(success: true, files_failed: 0, files_added: 0)
     expect(described_class.ingest_file(file_path: first, force: true)).to include(success: false, error: :private_gaia_state)
-    expect(saved).to be_empty
+    expect(saved).to eq([first])
   end
 
-  it 'leaves a refused revision pending, continues to other files and checks the next revision again' do
+  it 'checkpoints a refused revision as skipped, continues to other files and checks the next revision again' do
     first = write(name: 'a.md')
     expect(page).to include(success: true)
     previous = store.load(corpus_path: root, strict: true).first
     File.write(first, "# Partner\nNew material.")
     second = write(name: 'b.md')
     expect(page).to include(success: false, error: :private_gaia_state)
-    expect(store.load(corpus_path: root, strict: true)).to eq([previous])
+    rows = store.load(corpus_path: root, strict: true)
+    expect(rows.map { |row| row[:path] }).to eq([first])
+    expect(rows.first).to include(skip_reason: 'private_gaia_state', occurrences: [])
+    expect(rows.first[:sha256]).not_to eq(previous[:sha256])
     expect(page).to include(success: true, files_added: 1)
     File.write(first, "# Partners\nNew material.")
     expect(page).to include(success: true, files_changed: 1)
@@ -181,7 +183,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'scheduled pages'
     expect(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest).once.and_return(success: false, error: 'private_gaia_state')
     expect(page).to include(success: false, error: :private_gaia_state, chunks_failed: 1)
     expect(described_class).to have_received(:llm_embed_batch).once
-    expect(saved).to be_empty
+    expect(saved).to eq([first])
   end
 
   it 'does not advance another owner or apply an older monitor filter to a new pass' do

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.35] - 2026-12-26
+
+### Fixed
+- Checkpoint privacy-refused revisions as skipped so the scheduled watcher stops re-parsing and re-warning unchanged private content. Corrected or replaced revisions are still re-evaluated, while other ingest behavior is unchanged.
+
 ## [0.6.34] - 2026-12-24
 
 ### Fixed
