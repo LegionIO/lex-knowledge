@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.37] - 2026-12-27
+
+### Fixed
+- Resolve renamed source-revision validation helpers and owner-filtered receipt lookups through their defining modules so approved source checks and query source labels work after the helper cleanup.
+- Exercise scheduled watcher dispatch through the host Runner boundary in the standalone suite.
+
 ## [0.6.36] - 2026-12-26
 
 ### Fixed

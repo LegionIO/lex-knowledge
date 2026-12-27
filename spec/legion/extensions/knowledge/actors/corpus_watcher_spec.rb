@@ -70,7 +70,6 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
   end
 
   describe '#runner lifecycle admission' do
-
     before do
       allow(Legion::Extensions::Knowledge::Runners::Monitor).to receive(:resolve_monitors).and_return([monitor])
     end
@@ -79,7 +78,14 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
       expect(Legion::Settings[:client]).to be_a(Hash)
       expect(Legion::Settings[:client][:shutting_down]).to be_falsey
       expect(Legion::Extensions.respond_to?(:dispatch_allowed?)).to be false
-      expect(instance.runner).to eq(monitors: [monitor], scheduled: true)
+      expect(Legion::Runner).to receive(:run).with(
+        runner_class:  Legion::Extensions::Knowledge::Runners::Ingest,
+        function:      'ingest_corpus',
+        args:          { monitors: [monitor], scheduled: true },
+        check_subtask: false,
+        generate_task: false
+      ).and_return(:dispatched)
+      expect(instance.runner).to eq(:dispatched)
     end
 
     it 'does not resolve monitors or enter the parent runner during host shutdown' do
@@ -97,6 +103,13 @@ RSpec.describe Legion::Extensions::Knowledge::Actor::CorpusWatcher do
 
     it 'forwards the scheduled monitor payload after host admission' do
       allow(Legion::Extensions).to receive(:dispatch_allowed?).with('lex-knowledge').and_return(true)
+      expect(Legion::Runner).to receive(:run).with(
+        runner_class:  Legion::Extensions::Knowledge::Runners::Ingest,
+        function:      'ingest_corpus',
+        args:          { monitors: [monitor], scheduled: true },
+        check_subtask: false,
+        generate_task: false
+      ).and_return(:dispatched)
       Legion::Settings.with_overlay(client: { shutting_down: false }) do
         expect(instance.runner).to eq(:dispatched)
       end

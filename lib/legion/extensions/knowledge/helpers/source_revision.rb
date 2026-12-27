@@ -35,7 +35,8 @@ module Legion
 
           def source_revision_valid_record?(row:)
             return false unless row.is_a?(Hash) && (row.keys - FIELDS).empty? && row[:approved].equal?(true)
-            return false unless valid_scope?(agent_id: row[:agent_id], scope: row[:scope]) && valid_path?(path: row[:path], purpose: row[:purpose])
+            return false unless source_revision_valid_scope?(agent_id: row[:agent_id], scope: row[:scope])
+            return false unless source_revision_valid_path?(path: row[:path], purpose: row[:purpose])
             return false unless row[:expires_at].nil? || row[:expires_at].instance_of?(String)
 
             row.values_at(:sha256, :revision, :document_id, :approval_id).all? { |value| source_revision_digest?(value: value) }

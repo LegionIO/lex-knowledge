@@ -37,6 +37,19 @@ module Legion
   end
 end
 
+module Legion
+  module Runner
+    # Model the host Runner.run boundary used by actor dispatch.
+    def self.run(runner_class:, function:, args: nil, **opts)
+      args = opts if args.nil?
+      raise 'No Function defined' if function.nil?
+
+      klass = runner_class.is_a?(String) ? Kernel.const_get(runner_class, false) : runner_class
+      klass.public_send(function, **args)
+    end
+  end
+end
+
 require 'legion/extensions/knowledge'
 
 RSpec.shared_context 'an identified Knowledge process' do

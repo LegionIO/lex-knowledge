@@ -92,7 +92,8 @@ module Legion
             end
           end
 
-          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, request_identity: PROCESS_CALL, source_labels: nil, **)
+          def retrieve(question:, top_k: nil, expand_neighbors: false, neighbor_radius: nil, request_identity: Legion::Extensions::Knowledge::PROCESS_CALL,
+                       source_labels: nil, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=retrieve status=skipped reason=disabled')
@@ -131,7 +132,8 @@ module Legion
             end
           end
 
-          def record_feedback(question:, chunk_ids:, retrieval_score:, synthesized: true, rating: nil, request_identity: PROCESS_CALL, **)
+          def record_feedback(question:, chunk_ids:, retrieval_score:, synthesized: true, rating: nil,
+                              request_identity: Legion::Extensions::Knowledge::PROCESS_CALL, **)
             with_log_context(__method__) do
               unless settings[:enabled] == true
                 log.debug('action=record_feedback status=skipped reason=disabled')
@@ -156,7 +158,9 @@ module Legion
           end
 
           def principal_for(request_identity:)
-            return Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id] if request_identity.equal?(PROCESS_CALL)
+            if request_identity.equal?(Legion::Extensions::Knowledge::PROCESS_CALL)
+              return Legion::Extensions::Knowledge::Helpers::CorpusIdentity.current[:identity_principal_id]
+            end
 
             Legion::Extensions::Knowledge::Helpers::CorpusIdentity.for_request(request_identity: request_identity)
           end
@@ -255,14 +259,14 @@ module Legion
           end
           private_class_method :candidate_limit
 
-
           # Apollo's public search formatter omits source_context. Resolve IDs
           # in one owner-filtered batch before returning or synthesizing text.
           def resolve_sources(chunks:, principal_id:, receipts:, labels: nil)
             ids = chunks.filter_map { |chunk| chunk[:id] if labels || chunk[:source_agent] == 'lex-knowledge' || !chunk_context(chunk)[:source_file] }.to_set
             return labels ? [] : chunks if ids.empty?
 
-            rows = private_entries(principal_id: principal_id).where(id: ids.to_a).select(:id, :source_context, :content_hash, :content).to_hash(:id)
+            rows = Legion::Extensions::Knowledge::Helpers::CorpusReceipts.private_entries(principal_id: principal_id)
+                                                                         .where(id: ids.to_a).select(:id, :source_context, :content_hash, :content).to_hash(:id)
             chunks.filter_map do |chunk|
               next(labels ? nil : chunk) unless ids.include?(chunk[:id])
 
