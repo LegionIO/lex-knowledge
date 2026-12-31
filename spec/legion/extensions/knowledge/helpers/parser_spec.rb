@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'zip'
 
 RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
   subject(:parser) { described_class }
@@ -88,6 +89,16 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
   end
 
   describe '.parse' do
+    it 'rejects invalid UTF-8 in Markdown and text without replacing source bytes' do
+      Dir.mktmpdir do |dir|
+        %w[guide.md notes.txt].each do |name|
+          path = File.join(dir, name)
+          File.binwrite(path, "first line\n\xFF")
+          expect(parser.parse(file_path: path)).to eq([{ error: 'invalid_utf8' }])
+        end
+      end
+    end
+
     it 'dispatches .md files to parse_markdown' do
       Dir.mktmpdir do |dir|
         path = File.join(dir, 'doc.md')
@@ -107,35 +118,51 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Parser do
       end
     end
 
-    it 'returns an unsupported format error for .docx files when Data::Extract is absent' do
-      hide_const('Legion::Data::Extract') if defined?(Legion::Data::Extract)
+    it 'extracts Word paragraphs through the installed Data handler' do
       Dir.mktmpdir do |dir|
         path = File.join(dir, 'report.docx')
-        File.write(path, 'binary blob')
-        result = parser.parse(file_path: path)
-        expect(result.first[:error]).to eq('unsupported format')
+        Zip::OutputStream.open(path) do |archive|
+          archive.put_next_entry('word/styles.xml')
+          archive.write('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+          archive.put_next_entry('word/_rels/document.xml.rels')
+          archive.write('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+          archive.put_next_entry('word/document.xml')
+          archive.write(<<~XML)
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:r><w:t>First paragraph</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p>
+              </w:body>
+            </w:document>
+          XML
+        end
+
+        expect(parser.parse(file_path: path)).to contain_exactly(
+          include(heading: 'report', source_file: path, content: "First paragraph\n\nSecond paragraph")
+        )
       end
     end
 
-    it 'returns an unsupported format error for .pdf files when Data::Extract is absent' do
-      hide_const('Legion::Data::Extract') if defined?(Legion::Data::Extract)
-      Dir.mktmpdir do |dir|
-        path = File.join(dir, 'paper.pdf')
-        File.write(path, '%PDF fake')
-        result = parser.parse(file_path: path)
-        expect(result.first[:error]).to eq('unsupported format')
+    %w[docx pdf].each do |extension|
+      it "uses the installed Data extractor for .#{extension} and reports missing readers" do
+        expect(Legion::Data::Extract).to receive(:extract).with("report.#{extension}", type: :auto)
+                                                          .and_return(success: false, error: :gem_not_installed)
+        expect(parser.parse(file_path: "report.#{extension}").first).to include(
+          error: 'extraction_failed', detail: { success: false, error: :gem_not_installed }
+        )
       end
     end
 
     context 'with Legion::Data::Extract available' do
       let(:extract_result) { { text: 'extracted document text', metadata: { type: :pdf } } }
-      let(:extractor) do
-        mod = Module.new { def self.extract(*); end }
-        allow(mod).to receive(:extract).and_return(extract_result)
-        mod
-      end
+      let(:extractor) { Legion::Data::Extract }
 
-      before { stub_const('Legion::Data::Extract', extractor) }
+      before { allow(extractor).to receive(:extract).and_return(extract_result) }
+
+      it 'surfaces errors in the extractor implementation' do
+        allow(extractor).to receive(:extract).and_raise(NameError, 'missing extractor constant')
+        expect { parser.parse(file_path: 'document.pdf') }.to raise_error(NameError, /missing extractor constant/)
+      end
 
       it 'delegates .pdf to Data::Extract' do
         Dir.mktmpdir do |dir|

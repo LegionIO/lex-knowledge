@@ -10,9 +10,8 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::ManifestStore do
 
   after { FileUtils.remove_entry(tmp_dir) }
 
-  # Override STORE_DIR to a temp location so tests don't write to ~/.legionio
   before do
-    stub_const('Legion::Extensions::Knowledge::Helpers::ManifestStore::STORE_DIR', tmp_dir)
+    Legion::Settings[:extensions][:knowledge][:manifest_directory] = tmp_dir
   end
 
   describe '.load' do

@@ -12,8 +12,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
   describe '.resolve_monitors' do
     context 'when no settings are defined' do
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_return(nil)
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(nil)
+        Legion::Settings[:extensions][:knowledge][:monitors] = nil
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
       end
 
       it 'returns an empty array' do
@@ -25,8 +25,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       let(:monitors) { [{ path: tmp_dir, extensions: %w[.md], label: 'docs' }] }
 
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_return(monitors)
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(nil)
+        Legion::Settings[:extensions][:knowledge][:monitors] = monitors
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
       end
 
       it 'returns the monitors array' do
@@ -38,8 +38,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
 
     context 'when legacy corpus_path is set and not already in monitors' do
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_return([])
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(tmp_dir)
+        Legion::Settings[:extensions][:knowledge][:monitors] = []
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = tmp_dir
       end
 
       it 'appends a legacy entry' do
@@ -59,8 +59,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       let(:monitors) { [{ path: tmp_dir, extensions: %w[.md], label: 'docs' }] }
 
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_return(monitors)
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(tmp_dir)
+        Legion::Settings[:extensions][:knowledge][:monitors] = monitors
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = tmp_dir
       end
 
       it 'does not add a duplicate entry' do
@@ -71,7 +71,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
 
     context 'when an error is raised internally' do
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_raise(RuntimeError, 'boom')
+        allow(described_class).to receive(:settings).and_raise(IOError, 'configuration unavailable')
       end
 
       it 'returns an empty array' do
@@ -86,8 +86,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
 
   describe '.add_monitor' do
     before do
-      allow(described_class).to receive(:read_monitors_setting).and_return([])
-      allow(described_class).to receive(:persist_monitors).and_return(true)
+      Legion::Settings[:extensions][:knowledge][:monitors] = []
     end
 
     it 'returns success: true for a valid directory' do
@@ -111,9 +110,10 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       expect(result[:monitor][:label]).to eq('my-docs')
     end
 
-    it 'uses DEFAULT_EXTENSIONS when no extensions are given' do
+    it 'uses the configured extensions when no extensions are given' do
+      Legion::Settings[:extensions][:knowledge][:monitor_extensions] = %w[.txt .md .pdf]
       result = described_class.add_monitor(path: tmp_dir)
-      expect(result[:monitor][:extensions]).to eq(described_class::DEFAULT_EXTENSIONS.dup)
+      expect(result[:monitor][:extensions]).to eq(%w[.txt .md .pdf])
     end
 
     it 'accepts custom extensions' do
@@ -126,11 +126,9 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       expect(result[:monitor][:added_at]).to match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
     end
 
-    it 'persists the new entry via persist_monitors' do
-      expect(described_class).to receive(:persist_monitors)
-        .with(array_including(hash_including(path: tmp_dir)))
-        .and_return(true)
-      described_class.add_monitor(path: tmp_dir)
+    it 'publishes the new entry to subsequent scans' do
+      result = described_class.add_monitor(path: tmp_dir)
+      expect(described_class.resolve_monitors).to eq([result.fetch(:monitor)])
     end
 
     context 'when the path does not exist' do
@@ -143,8 +141,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
 
     context 'when the path is already registered' do
       before do
-        allow(described_class).to receive(:read_monitors_setting)
-          .and_return([{ path: File.expand_path(tmp_dir) }])
+        Legion::Settings[:extensions][:knowledge][:monitors] = [{ path: File.expand_path(tmp_dir) }]
       end
 
       it 'returns success: false with a duplicate error' do
@@ -163,8 +160,7 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
     let(:entry) { { path: tmp_dir, label: 'docs', extensions: %w[.md] } }
 
     before do
-      allow(described_class).to receive(:read_monitors_setting).and_return([entry])
-      allow(described_class).to receive(:persist_monitors).and_return(true)
+      Legion::Settings[:extensions][:knowledge][:monitors] = [entry]
     end
 
     it 'removes by path and returns success: true' do
@@ -180,8 +176,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
     end
 
     it 'persists the updated list after removal' do
-      expect(described_class).to receive(:persist_monitors).with([]).and_return(true)
       described_class.remove_monitor(identifier: tmp_dir)
+      expect(described_class.resolve_monitors).to be_empty
     end
 
     context 'when the identifier is not found' do
@@ -199,8 +195,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
 
   describe '.list_monitors' do
     before do
-      allow(described_class).to receive(:read_monitors_setting).and_return([])
-      allow(described_class).to receive(:read_legacy_corpus_path).and_return(nil)
+      Legion::Settings[:extensions][:knowledge][:monitors] = []
+      Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
     end
 
     it 'returns success: true' do
@@ -226,8 +222,8 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
   describe '.monitor_status' do
     context 'with no monitors' do
       before do
-        allow(described_class).to receive(:read_monitors_setting).and_return([])
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(nil)
+        Legion::Settings[:extensions][:knowledge][:monitors] = []
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
       end
 
       it 'returns success: true' do
@@ -243,14 +239,79 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Monitor do
       end
     end
 
+    context 'when counting current eligible files without reading their contents' do
+      let(:first_root) { File.join(tmp_dir, 'first') }
+      let(:second_root) { File.join(tmp_dir, 'second') }
+      let(:eligible) do
+        {
+          File.join(first_root, 'a.md')            => '# A',
+          File.join(first_root, 'nested', 'b.MD')  => '# B',
+          File.join(first_root, 'nested', 'c.txt') => 'text',
+          File.join(first_root, 'document.docx')   => 'document',
+          File.join(second_root, 'other.md')       => '# Other'
+        }
+      end
+
+      before do
+        %w[nested/excluded private .hidden].each { |name| FileUtils.mkdir_p(File.join(first_root, name)) }
+        FileUtils.mkdir_p(second_root)
+        eligible.each { |path, content| File.write(path, content) }
+        %w[other.pdf .hidden.md .hidden/inside.md private/inside.md nested/excluded/inside.md
+           nested/skip-this.md ~$document.docx linked.md].each do |name|
+          File.write(File.join(first_root, name), 'excluded')
+        end
+        File.link(File.join(first_root, 'linked.md'), File.join(first_root, 'hard-alias.md'))
+        File.symlink(File.join(second_root, 'other.md'), File.join(first_root, 'file-alias.md'))
+        File.symlink(second_root, File.join(first_root, 'directory-alias'))
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
+        Legion::Settings[:extensions][:knowledge][:monitors] = [
+          { path: first_root, extensions: %w[.md .txt .docx], exclude: %w[private nested/excluded/** skip*] },
+          { path: second_root, extensions: %w[.md] }
+        ]
+      end
+
+      it 'counts across directories and monitors using the scan filters without opening or hashing documents' do
+        expect(Digest::SHA256).not_to receive(:file)
+        eligible.each_key do |path|
+          expect(File).not_to receive(:open).with(path, any_args)
+          expect(File).not_to receive(:read).with(path, any_args)
+          expect(File).not_to receive(:binread).with(path, any_args)
+        end
+
+        expect(described_class.monitor_status).to eq(success: true, total_monitors: 2, total_files: 5)
+      end
+
+      it 'counts a later live addition and removal instead of returning a previous total' do
+        expect(Digest::SHA256).not_to receive(:file)
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+        added = File.join(first_root, 'nested', 'new.md')
+        File.write(added, '# New')
+        expect(described_class.monitor_status[:total_files]).to eq(6)
+        File.delete(added)
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+      end
+
+      it 'keeps full scan entry metadata and the original content checksums after status counting' do
+        expect(described_class.monitor_status[:total_files]).to eq(5)
+        entries = Legion::Extensions::Knowledge::Helpers::Manifest.scan(path: first_root)
+        expected_paths = eligible.keys.select { |path| path.start_with?(File.join(first_root, '')) }
+        expect(entries.map { |entry| entry[:path] }).to match_array(expected_paths)
+        entries.each do |entry|
+          path = entry.fetch(:path)
+          expect(entry).to eq(path: path, size: eligible.fetch(path).bytesize, mtime: File.mtime(path),
+                              sha256: Digest::SHA256.hexdigest(eligible.fetch(path)))
+        end
+      end
+    end
+
     context 'with one monitor pointing to a real directory' do
       let(:monitor_entry) { { path: tmp_dir, extensions: %w[.md .txt], label: 'test' } }
 
       before do
         File.write(File.join(tmp_dir, 'a.md'), '# A')
         File.write(File.join(tmp_dir, 'b.txt'), 'text')
-        allow(described_class).to receive(:read_monitors_setting).and_return([monitor_entry])
-        allow(described_class).to receive(:read_legacy_corpus_path).and_return(nil)
+        Legion::Settings[:extensions][:knowledge][:monitors] = [monitor_entry]
+        Legion::Settings[:extensions][:knowledge][:corpus_path] = nil
       end
 
       it 'returns total_monitors of 1' do

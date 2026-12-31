@@ -36,6 +36,41 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
       end
     end
 
+    it 'prunes matching names anywhere and matches paths relative to the monitored directory before reading' do
+      Dir.mktmpdir do |root|
+        %w[guides/Restricted manuals/old guides/old].each { |subdir| FileUtils.mkdir_p(File.join(root, subdir)) }
+        %w[guides/Restricted/one.md manuals/old/two.md guides/old/visible.MD guides/hide.draft.md].each do |path|
+          File.write(File.join(root, path), 'fixture')
+        end
+        allow(Dir).to receive(:children).and_call_original
+        expect(Dir).not_to receive(:children).with(File.join(root, 'guides/Restricted'))
+        expect(Dir).not_to receive(:children).with(File.join(root, 'manuals/old'))
+        expect(manifest).to receive(:build_entry).with(File.join(root, 'guides/old/visible.MD')).once.and_call_original
+        entries = manifest.scan(path: root, exclude: ['restricted', 'MANUALS/old/**', '*.draft.md'])
+        expect(entries.map { |file| file[:path] }).to eq([File.join(root, 'guides/old/visible.MD')])
+      end
+    end
+
+    it 'refuses malformed exclusion lists before opening the directory' do
+      Dir.mktmpdir do |root|
+        allow(Dir).to receive(:children).and_call_original
+        expect(Dir).not_to receive(:children).with(root)
+        [nil, 'private', [nil], [''], ['/outside'], ['../outside']].each do |exclude|
+          expect { manifest.scan(path: root, exclude: exclude) }.to raise_error(ArgumentError, /exclude/)
+        end
+      end
+    end
+
+    it 'skips temporary Word owner files while retaining regular documents and other file types' do
+      Dir.mktmpdir do |dir|
+        %w[report.docx ~$report.docx ~$OTHER.DOCX ~$note.txt].each do |name|
+          File.write(File.join(dir, name), 'fixture')
+        end
+        entries = manifest.scan(path: dir)
+        expect(entries.map { |item| File.basename(item[:path]) }).to contain_exactly('report.docx', '~$note.txt')
+      end
+    end
+
     it 'computes a non-empty sha256 digest for each file' do
       Dir.mktmpdir do |dir|
         File.write(File.join(dir, 'doc.txt'), 'content')
@@ -69,6 +104,36 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::Manifest do
         result = manifest.scan(path: dir)
         basenames = result.map { |e| File.basename(e[:path]) }
         expect(basenames).to contain_exactly('UPPER.MD', 'mixed.TxT')
+      end
+    end
+
+    it 'does not follow file or directory links out of the monitored root' do
+      Dir.mktmpdir do |dir|
+        watched = File.join(dir, 'watched')
+        sibling = File.join(dir, 'other')
+        Dir.mkdir(watched)
+        Dir.mkdir(sibling)
+        File.write(File.join(sibling, 'private.md'), 'Outside')
+        File.symlink(sibling, File.join(watched, 'link'))
+        File.symlink(File.join(sibling, 'private.md'), File.join(watched, 'alias.md'))
+        expect(manifest.scan(path: watched)).to be_empty
+      end
+    end
+
+    it 'rechecks the source after waiting for a scheduled hash' do
+      Dir.mktmpdir do |root|
+        note = File.join(root, 'guide.md')
+        other = File.join(root, '.ignored.md')
+        File.write(note, 'original')
+        File.write(other, 'excluded')
+        expect(manifest).not_to receive(:build_entry)
+        entries = manifest.scan(path: root) do |operation|
+          next unless operation == :hash
+
+          File.delete(note)
+          File.symlink(other, note)
+        end
+        expect(entries).to be_empty
       end
     end
 
