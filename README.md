@@ -31,9 +31,9 @@ operation names, decisions and counts without printing the source text, paths,
 queries or identities. Existing exception reports use the framework's
 `handle_exception` mechanism.
 
-Look for `action=gaia_llm_call source=lex-knowledge` at the native `unknown`
-level immediately before a model call. Filtering and synthesis report the
-user message size in bytes. A batch reports its item count and dimensions
+Look for `action=llm_call source=lex-knowledge` immediately before a model
+call: embedding events use debug, filtering and synthesis use info. Filtering
+and synthesis report the user message size in bytes. A batch reports its item count and dimensions
 once. A single-item provider reports each submitted text's byte count and
 position. These events count attempts, including calls that fail. Retrieval
 and storage delegated to Apollo do not create additional Knowledge events.
@@ -141,8 +141,8 @@ performs no indexing, embedding, synthesis or publication.
 Each candidate preserves the document and passage IDs, one-based section,
 paragraph and line, zero-based byte offset within the paragraph, and a
 verbatim UTF-8 excerpt. Matching uses normalized literal Unicode cues.
-Treat excerpts marked `gaia_private: true` as untrusted private data for
-local owner review.
+The caller decides how to use the scoped excerpts. The matcher adds no
+workload-specific privacy marker; the typed reference retains its source scope.
 
 For goal selection, use `LocalReference.goal_support` with the same
 `scope:`, `reference:` and `cues:` keywords. Its only fields are

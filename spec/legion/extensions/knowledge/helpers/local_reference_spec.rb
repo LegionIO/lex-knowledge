@@ -48,10 +48,11 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
     end
 
     outer = described_class.matches(scope: scope, reference: ref, cues: ['alpha'])
-    expect(inner).to contain_exactly(include(document_id: other_id, matched_cues: ['beta'], excerpt: 'beta', gaia_private: true))
+    expect(inner).to contain_exactly(include(document_id: other_id, matched_cues: ['beta'], excerpt: 'beta'))
     expect(outer.size).to eq(2)
-    expect(outer).to all(include(document_id: document_id, matched_cues: ['alpha'], gaia_private: true))
+    expect(outer).to all(include(document_id: document_id, matched_cues: ['alpha']))
     expect(outer.map { |row| row[:excerpt] }).to eq(['alpha', 'alpha again'])
+    expect(inner + outer).to all(satisfy { |row| !row.key?(:gaia_private) })
   end
 
   it 'reports only a scoped revision and distinct cue count to a planner' do
@@ -141,7 +142,7 @@ RSpec.describe Legion::Extensions::Knowledge::Helpers::LocalReference do
     result = matches(text: text, cues: %w[ÉNERGIE 温度])
     expect(result.size).to eq(1)
     expect(result.first).to include(section: 2, paragraph: 2, line: 7, offset: 0,
-                                    document_id: document_id, gaia_private: true,
+                                    document_id: document_id,
                                     excerpt: "Énergie renouvelable.\n温度を測定します。")
     expect(result.first[:id]).to eq(Digest::SHA256.hexdigest([document_id, 7, 0, result.first[:excerpt]].join(':')))
   end

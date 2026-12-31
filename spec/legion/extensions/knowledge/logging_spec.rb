@@ -17,7 +17,7 @@ RSpec.describe 'Knowledge operation logging' do
   end
 
   def llm_calls
-    events.select { |level, _, message| level == :unknown && message.start_with?('action=gaia_llm_call source=lex-knowledge ') }
+    events.select { |level, _, message| %i[debug info].include?(level) && message.start_with?('action=llm_call source=lex-knowledge ') }
   end
 
   before do
@@ -76,8 +76,8 @@ RSpec.describe 'Knowledge operation logging' do
       chunks = [text, '另一个文档'].map { |content| { content: content } }
       expect(ingest).to receive(:llm_embed_batch).once do |inputs, dimensions:, **|
         expect(inputs).to eq(chunks.map { |chunk| chunk[:content] })
-        event = "action=gaia_llm_call source=lex-knowledge operation=batch_embed_chunks api=embed_batch items=2 dimensions=#{dimensions}"
-        expect(events.last).to match([:unknown, anything, event])
+        event = "action=llm_call source=lex-knowledge operation=batch_embed_chunks api=embed_batch items=2 dimensions=#{dimensions}"
+        expect(events.last).to match([:debug, anything, event])
         raise Legion::LLM::LLMError, 'fixture unavailable'
       end
       expect(ingest.send(:batch_embed_chunks, chunks: chunks)).to eq({})
@@ -90,9 +90,9 @@ RSpec.describe 'Knowledge operation logging' do
       first = 'Résumé'
       expect(ingest).to receive(:llm_embed).once do |input, dimensions:, **|
         expect(input).to eq(first)
-        event = 'action=gaia_llm_call source=lex-knowledge operation=embed_individually api=embed ' \
+        event = 'action=llm_call source=lex-knowledge operation=embed_individually api=embed ' \
                 "input_bytes=#{first.bytesize} index=0 dimensions=#{dimensions}"
-        expect(events.last).to match([:unknown, anything, event])
+        expect(events.last).to match([:debug, anything, event])
         document_embedding(index: 0, dimensions: dimensions)
       end
       ingest.send(:batch_embed_chunks, chunks: [{ content: first }, { content: text }]) { false }
@@ -104,7 +104,7 @@ RSpec.describe 'Knowledge operation logging' do
       chunks = [chunk, chunk.dup]
       expect(ingest).to receive(:llm_structured).once do |messages:, **|
         bytes = messages.last.fetch(:content).bytesize
-        expect(events.last.last).to eq("action=gaia_llm_call source=lex-knowledge operation=filter_chunk api=structured input_bytes=#{bytes}")
+        expect(events.last.last).to eq("action=llm_call source=lex-knowledge operation=filter_chunk api=structured input_bytes=#{bytes}")
         { data: { relevant: true, confidence: 1.0 } }
       end
       Legion::Settings.with_overlay(extensions: { knowledge: { ingest: { filter_prompt: 'Classify' } } }) do
@@ -121,8 +121,8 @@ RSpec.describe 'Knowledge operation logging' do
       expect(query.query(question: 'Résumé', synthesize: false)).to include(answer: nil)
       expect(llm_calls).to be_empty
       expect(query).to receive(:llm_chat).once do |message:, **|
-        event = "action=gaia_llm_call source=lex-knowledge operation=synthesize_answer api=chat input_bytes=#{message.bytesize} references=1"
-        expect(events.last).to eq([:unknown, 'query', event])
+        event = "action=llm_call source=lex-knowledge operation=synthesize_answer api=chat input_bytes=#{message.bytesize} references=1"
+        expect(events.last).to eq([:info, 'query', event])
         Data.define(:message).new(message: { content: 'fixture answer' })
       end
       expect(query.query(question: 'Résumé')).to include(answer: 'fixture answer')

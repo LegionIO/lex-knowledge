@@ -225,21 +225,34 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Ingest, 'scheduled pages'
     expect(writes.none? { |row| row[:context][:retired] }).to be(true)
   end
 
-  it 'stops before a write on monitor withdrawal and resumes the interrupted page' do
-    first = write(name: 'a.md')
-    second = write(name: 'b.md')
-    expect(page).to include(files_added: 1)
-    withdrawn = false
-    allow(described_class).to receive(:llm_embed_batch) do |texts, dimensions:, **|
-      settings[:monitors] = [] unless withdrawn
-      withdrawn = true
-      texts.each_index.map { |index| document_embedding(index: index, dimensions: dimensions) }
+  %i[monitor disabled shutdown].each do |reason|
+    it "stops before a write on #{reason} withdrawal and resumes the interrupted page" do
+      shutdown = false
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:client) { { shutting_down: shutdown } }
+      first = write(name: 'a.md')
+      second = write(name: 'b.md')
+      expect(page).to include(files_added: 1)
+      withdrawn = false
+      allow(described_class).to receive(:llm_embed_batch) do |texts, dimensions:, **|
+        unless withdrawn
+          case reason
+          when :monitor then settings[:monitors] = []
+          when :disabled then settings[:enabled] = false
+          when :shutdown then shutdown = true
+          end
+        end
+        withdrawn = true
+        texts.each_index.map { |index| document_embedding(index: index, dimensions: dimensions) }
+      end
+      expect(page).to include(success: false, error: :stopping)
+      expect(saved).to eq([first])
+      expect(writes.size).to eq(1)
+      settings[:monitors] = [monitor]
+      settings[:enabled] = true
+      shutdown = false
+      expect(page).to include(success: true, files_added: 1)
+      expect(saved).to contain_exactly(first, second)
     end
-    expect(page).to include(success: false, error: :stopping)
-    expect(saved).to eq([first])
-    expect(writes.size).to eq(1)
-    settings[:monitors] = [monitor]
-    expect(page).to include(success: true, files_added: 1)
-    expect(saved).to contain_exactly(first, second)
   end
 end

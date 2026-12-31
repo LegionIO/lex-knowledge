@@ -30,8 +30,8 @@ module Legion
                 Legion::Runner.run(runner_class: runner_class, function: function, args: args,
                                    check_subtask: check_subtask?, generate_task: generate_task?)
               end
-            rescue StandardError => e
-              handle_exception(e)
+            rescue IOError, SystemCallError => e
+              handle_exception(e, level: :warn, operation: 'knowledge.corpus_watcher.runner')
             end
           end
 

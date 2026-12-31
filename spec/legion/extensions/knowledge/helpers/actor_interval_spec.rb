@@ -41,6 +41,26 @@ RSpec.describe Legion::Extensions::Knowledge, 'actor intervals' do
     end
   end
 
+  it 'keeps both timers idle on clean defaults and during shutdown or refused host admission' do
+    [watcher, maintenance].each do |actor|
+      expect(actor).not_to receive(:args)
+      expect(actor.runner).to be_nil
+      Legion::Settings.with_overlay(client: { shutting_down: true }) do
+        expect(actor.runner).to be_nil
+      end
+      allow(Legion::Extensions).to receive(:dispatch_allowed?).with('lex-knowledge').and_return(false)
+      expect(actor.runner).to be_nil
+    end
+  end
+
+  it 'propagates actor programming errors to the engine' do
+    [watcher, maintenance].each do |actor|
+      allow(actor).to receive(:enabled?).and_return(true)
+      allow(actor).to receive(:args).and_raise(NoMethodError, 'broken scheduled arguments')
+      expect { actor.runner }.to raise_error(NoMethodError, /broken scheduled arguments/)
+    end
+  end
+
   it 'lets real settings failures reach the actor engine' do
     [watcher, maintenance].each do |actor|
       allow(actor).to receive(:settings).and_raise(IOError, 'configuration read failed')

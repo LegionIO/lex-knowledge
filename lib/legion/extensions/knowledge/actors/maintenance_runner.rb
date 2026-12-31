@@ -15,6 +15,10 @@ module Legion
 
           # Every can already be running when the monitor list becomes empty.
           def runner(**)
+            return if Legion::Settings[:client][:shutting_down]
+            # The lifecycle API belongs to the optional LegionIO host.
+            return if Legion::Extensions.respond_to?(:dispatch_allowed?) && !Legion::Extensions.dispatch_allowed?('lex-knowledge')
+
             unless enabled?
               log.debug('action=maintenance_runner status=idle')
               return
@@ -25,8 +29,8 @@ module Legion
               Legion::Runner.run(runner_class: runner_class, function: function, args: args,
                                  check_subtask: check_subtask?, generate_task: generate_task?)
             end
-          rescue StandardError => e
-            handle_exception(e)
+          rescue IOError, SystemCallError => e
+            handle_exception(e, level: :warn, operation: 'knowledge.maintenance_runner.runner')
           end
 
           def time(**)

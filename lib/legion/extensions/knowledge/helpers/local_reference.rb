@@ -109,7 +109,7 @@ module Legion
                   rows.delete(weakest)
                 end
                 id = Digest::SHA256.hexdigest([document_id, best[:line], best[:offset], best[:excerpt]].join(':'))
-                rows << best.merge(id: id, document_id: document_id, gaia_private: true)
+                rows << best.merge(id: id, document_id: document_id)
               end
               rows.sort_by { |item| [-item[:matched_cues].size, item[:line]] }
             end

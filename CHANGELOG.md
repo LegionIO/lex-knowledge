@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.38] - 2026-12-31
+
+### Fixed
+- Stop scheduled ingestion at its next operation boundary during host shutdown and apply lifecycle admission to maintenance timers. Propagate unexpected actor programming errors.
+
+### Changed
+- Attribute model-call diagnostics to Knowledge at native debug/info levels.
+- Return scoped local reference passages without adding a GAIA-specific privacy marker. Preserve typed reference scope, source revision, passage identity and coordinates.
+
 ## [0.6.37] - 2026-12-27
 
 ### Fixed
