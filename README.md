@@ -33,8 +33,8 @@ queries or identities. Existing exception reports use the framework's
 
 Look for `action=llm_call source=lex-knowledge` immediately before a model
 call: embedding events use debug, filtering and synthesis use info. Filtering
-and synthesis report the user message size in bytes. A batch reports its item count and dimensions
-once. A single-item provider reports each submitted text's byte count and
+and synthesis report the user message size in bytes. A batch reports its item
+count and dimensions once. A single-item provider reports each submitted text's byte count and
 position. These events count attempts, including calls that fail. Retrieval
 and storage delegated to Apollo do not create additional Knowledge events.
 

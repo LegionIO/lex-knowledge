@@ -3,6 +3,7 @@
 ## [0.6.38] - 2026-12-31
 
 ### Fixed
+- Compile the development SQLite adapter for Ruby 4.1 previews while preserving the native package selection on stable Rubies.
 - Stop scheduled ingestion at its next operation boundary during host shutdown and apply lifecycle admission to maintenance timers. Propagate unexpected actor programming errors.
 
 ### Changed
