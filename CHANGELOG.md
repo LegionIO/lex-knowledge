@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.39] - 2027-01-02
+
+### Fixed
+- Preserve native source identity, content hash and representable issuer lineage in scoped query and retrieval citations, including neighboring passages. Omit absent or unsupported provenance without exposing arbitrary source context or changing retrieval, synthesis or access controls.
+
 ## [0.6.38] - 2026-12-31
 
 ### Fixed
