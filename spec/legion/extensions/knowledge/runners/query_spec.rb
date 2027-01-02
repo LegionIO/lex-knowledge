@@ -107,6 +107,30 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
       expect(result).to include(answer: 'answer', sources: [include(id: 42, content_hash: entry[:content_hash])])
     end
 
+    it 'preserves native PostgreSQL UUID ancestry and existing integer roots without converting or reordering them' do
+      uuid = '6B043C86-AD2A-4124-9776-D7025537AB18'
+      ids = [uuid, 123, 'a7d5fe90-d1c8-5c56-8f2b-a77065c00ff8', uuid].freeze
+      allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [entry.merge(
+        id: uuid, source_context: context.merge(source_entry_ids: ids)
+      )])
+
+      results = [described_class.retrieve(question: 'technique'), described_class.query(question: 'technique', synthesize: false)]
+      expect(results).to all(include(sources: [include(id: uuid, source_entry_ids: ids)]))
+    end
+
+    it 'omits unsupported ancestry arrays without interpreting strings or nested input as native IDs' do
+      uuid = '6b043c86-ad2a-4124-9776-d7025537ab18'
+      invalid = ['123', 'entry', "#{uuid}\n", uuid.delete('-'), 'g' * 36, '', nil, true, 1.5, 0, -1, [uuid], { id: uuid }]
+      invalid.each do |value|
+        allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [entry.merge(
+          source_context: context.merge(source_entry_ids: [uuid, value])
+        )])
+        source = described_class.retrieve(question: 'technique').fetch(:sources).fetch(0)
+        expect(source).to include(id: 42, content: entry[:content])
+        expect(source).not_to have_key(:source_entry_ids)
+      end
+    end
+
     it 'preserves representable Unicode lineage bytes and does not truncate unsupported values' do
       safe = 'é' * 160
       values = context.merge(family: safe, derivation: 'é' * 161, membership_revision: "\xFF".dup.force_encoding(Encoding::UTF_8))

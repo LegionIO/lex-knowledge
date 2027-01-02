@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.40] - 2027-01-02
+
+### Fixed
+- Preserve native UUID source-entry ancestry from PostgreSQL-backed Apollo alongside existing integer IDs. Keep original ID values and order, while omitting unsupported ancestry arrays without converting strings into IDs.
+
 ## [0.6.39] - 2027-01-02
 
 ### Fixed

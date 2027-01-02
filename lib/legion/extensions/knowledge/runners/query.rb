@@ -433,10 +433,18 @@ module Legion
               source[key] = value
             end
             ids = context[:source_entry_ids]
-            source[:source_entry_ids] = ids if ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+            source[:source_entry_ids] = ids if ids.is_a?(Array) && ids.all? { |id| source_entry_id?(value: id) }
             source
           end
           private_class_method :source_provenance
+
+          def source_entry_id?(value:)
+            return value.positive? if value.is_a?(Integer)
+            return false unless value.is_a?(String) && value.ascii_only? && value.bytesize == 36
+
+            value.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i)
+          end
+          private_class_method :source_entry_id?
 
           def chunk_context(chunk)
             context = normalize_context(chunk[:metadata] || chunk[:source_context] || chunk[:context])
