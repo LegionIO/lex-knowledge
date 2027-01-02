@@ -362,9 +362,12 @@ module Legion
               confidence:       values[:confidence],
               tags:             values[:tags],
               source_agent:     values[:source_agent],
+              source_provider:  values[:source_provider],
+              source_channel:   values[:source_channel],
               knowledge_domain: values[:knowledge_domain],
               status:           values[:status],
               content_hash:     values[:content_hash],
+              source_context:   context,
               metadata:         context
             }.compact
           end
@@ -413,9 +416,27 @@ module Legion
               label = ::File.basename(source[:source_file])
               source[:source_label] = label if Legion::Extensions::Knowledge::Helpers::CorpusReceipts.label?(value: label)
             end
-            source.merge(chunk_context(chunk).slice(:document_id, :revision, :section_index, :source_format, :source_origin))
+            context = chunk_context(chunk)
+            source.merge(context.slice(:document_id, :revision, :section_index, :source_format, :source_origin).compact)
+                  .merge(source_provenance(chunk: chunk, context: context))
           end
           private_class_method :format_source
+
+          def source_provenance(chunk:, context:)
+            source = chunk.slice(:source_agent, :source_provider, :source_channel, :knowledge_domain, :content_hash).compact
+            context = normalize_context(chunk[:source_context]) if chunk[:source_context]
+            %i[kind source_kind family derivation membership_revision].each do |key|
+              value = context[key]
+              next unless value.is_a?(String) && value.valid_encoding? && (value.encoding == Encoding::UTF_8 || value.ascii_only?)
+              next unless value.bytesize.between?(1, 320) && value.match?(/\S/) && !value.match?(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/)
+
+              source[key] = value
+            end
+            ids = context[:source_entry_ids]
+            source[:source_entry_ids] = ids if ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) && id.positive? }
+            source
+          end
+          private_class_method :source_provenance
 
           def chunk_context(chunk)
             context = normalize_context(chunk[:metadata] || chunk[:source_context] || chunk[:context])

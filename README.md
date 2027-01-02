@@ -119,6 +119,16 @@ before ranking, even with `top_k: 1` or identical document text. Choose a
 unique filename for the intended document. An unfiltered search can still
 show multiple documents with their `document_id` and `revision`.
 
+Query and retrieval citations also preserve an available source's `source_agent`,
+`source_provider`, `source_channel`, `knowledge_domain` and native `content_hash`.
+That hash retains the source store's meaning; it is not an exact-content SHA-256
+guarantee. Existing revision and document coordinates remain unchanged. When issued,
+safe scalar `kind`, `source_kind`, `family`, `derivation` and `membership_revision`
+values of at most 320 UTF-8 bytes and positive-integer `source_entry_ids` remain
+available as provenance. Missing or unsupported metadata is omitted. Citations do
+not return arbitrary source context or infer publication identity or independent
+evidence from a retrieval.
+
 ## Local reference evidence
 
 Use the stateless matcher with one frozen revision approved through

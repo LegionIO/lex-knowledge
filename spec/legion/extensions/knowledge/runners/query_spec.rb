@@ -46,6 +46,78 @@ RSpec.describe Legion::Extensions::Knowledge::Runners::Query do
     end
   end
 
+  describe 'source provenance' do
+    let(:apollo) { Legion::Extensions::Apollo::Runners::Knowledge }
+    let(:context) do
+      { source_file: '/docs/guide.md', document_id: 'document', revision: 'release-r2', section_index: 0,
+        kind: 'publication', source_kind: 'technique', family: 'original-family', derivation: 'earlier-release',
+        membership_revision: 'membership-r1', source_entry_ids: [123, 456],
+        source_agent: 'context cannot replace the issuer', private_notes: 'not a citation' }.freeze
+    end
+    let(:entry) do
+      { id: 42, content: 'Exact source bytes.\n', content_type: 'document_chunk', distance: 0.2,
+        source_agent: 'éditeur', source_provider: 'library', source_channel: 'manual', knowledge_domain: 'general',
+        content_hash: 'native-normalized-hash', source_context: context }.freeze
+    end
+
+    before do
+      stub_const('Legion::Extensions::Apollo::Runners::Knowledge', Module.new)
+      allow(Legion::Data).to receive(:connected?).and_return(false)
+      allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [entry])
+    end
+
+    it 'preserves original identity and issued lineage through ordinary scoped retrieval and query' do
+      expect(apollo).to receive(:retrieve_relevant).with(hash_including(requesting_principal_id: 41)).twice
+                                                   .and_return(success: true, entries: [entry])
+      results = [described_class.retrieve(question: 'technique'), described_class.query(question: 'technique', synthesize: false)]
+      results.each do |result|
+        source = result.fetch(:sources).fetch(0)
+        expect(source).to include(id: 42, content: entry[:content], distance: 0.2, source_agent: 'éditeur',
+                                  source_provider: 'library', source_channel: 'manual', knowledge_domain: 'general',
+                                  content_hash: 'native-normalized-hash', document_id: 'document', revision: 'release-r2', section_index: 0,
+                                  kind: 'publication', source_kind: 'technique', family: 'original-family', derivation: 'earlier-release',
+                                  membership_revision: 'membership-r1', source_entry_ids: [123, 456])
+        expect(source.keys).not_to include(:source_context, :metadata, :private_notes)
+      end
+      expect(entry.fetch(:source_context)).to equal(context)
+    end
+
+    it 'omits absent values and unsupported lineage without assigning a publication identity' do
+      values = { revision: nil, family: { private_notes: 'hidden' }, derivation: ['hidden'], membership_revision: 'a' * 321,
+                 kind: "publication\n", source_kind: "\u200B", source_entry_ids: [123, { private_notes: 'hidden' }] }
+      allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [entry.merge(
+        source_agent: nil, source_provider: nil, source_channel: nil, knowledge_domain: nil, content_hash: nil, source_context: values
+      )])
+
+      source = described_class.retrieve(question: 'technique').fetch(:sources).fetch(0)
+      expect(source.keys).not_to include(:source_agent, :source_provider, :source_channel, :knowledge_domain, :content_hash,
+                                         :revision, :kind, :source_kind, :family, :derivation, :membership_revision, :source_entry_ids)
+      expect(source).to include(id: 42, content: entry[:content])
+    end
+
+    it 'keeps provenance out of ordinary synthesis inputs and leaves excerpts unchanged' do
+      stub_const('Legion::LLM', Module.new)
+      stub_const('Legion::LLM::LLMError', Class.new(StandardError))
+      response = Data.define(:message).new(message: { role: :assistant, content: 'answer' })
+      expect(described_class).to receive(:llm_chat).with(
+        hash_including(message: Legion::JSON.dump({ question: 'technique', references: [entry[:content]] }))
+      ).and_return(response)
+
+      result = described_class.query(question: 'technique')
+      expect(result).to include(answer: 'answer', sources: [include(id: 42, content_hash: entry[:content_hash])])
+    end
+
+    it 'preserves representable Unicode lineage bytes and does not truncate unsupported values' do
+      safe = 'é' * 160
+      values = context.merge(family: safe, derivation: 'é' * 161, membership_revision: "\xFF".dup.force_encoding(Encoding::UTF_8))
+      allow(apollo).to receive(:retrieve_relevant).and_return(success: true, entries: [entry.merge(source_context: values)])
+
+      source = described_class.retrieve(question: 'technique').fetch(:sources).fetch(0)
+      expect(source[:family]).to eq(safe)
+      expect(source.keys).not_to include(:derivation, :membership_revision)
+    end
+  end
+
   describe 'authenticated queries' do
     let(:request_class) do
       Struct.new(:kind, :source, :canonical_name, :principal_id, keyword_init: true) do

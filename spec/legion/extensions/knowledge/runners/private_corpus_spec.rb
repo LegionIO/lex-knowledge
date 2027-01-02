@@ -305,6 +305,29 @@ RSpec.describe 'Private Knowledge operations with the installed Data models' do
       expect(query.retrieve(question: 'nozzle', top_k: 1)[:sources]).to eq([old])
     end
 
+    it 'keeps each expanded receipt neighbor tied to its original issuer and lineage' do
+      process_identity[:db_principal_id] = 96
+      File.write(file_a, "# Notes\nFirst passage\n\nSecond passage")
+      Legion::Settings[:extensions][:knowledge][:chunker][:max_tokens] = 4
+      Legion::Settings[:extensions][:knowledge][:chunker][:overlap_tokens] = 0
+      expect(ingest.ingest_file(file_path: file_a)).to include(success: true, chunks_created: 2)
+      current = entries.where(identity_principal_id: 96).order(:id).all
+      current.each_with_index do |row, index|
+        context = Legion::JSON.load(row.source_context).merge(family: "family-#{index}", source_entry_ids: [100 + index])
+        row.update(source_context: Legion::JSON.dump(context), source_provider: "provider-#{index}", source_channel: 'corpus_ingest')
+      end
+      expect(writer).to receive(:retrieve_relevant).with(hash_including(requesting_principal_id: 96, limit: 1))
+                                                   .and_return(success: true, entries: [current.first.values])
+
+      result = query.retrieve(question: 'passage', top_k: 1, expand_neighbors: true, neighbor_radius: 1)
+      expect(result.fetch(:sources)).to contain_exactly(
+        include(id: current[0].id, source_agent: 'lex-knowledge', source_provider: 'provider-0', source_channel: 'corpus_ingest',
+                content_hash: current[0].content_hash.rstrip, family: 'family-0', source_entry_ids: [100]),
+        include(id: current[1].id, source_agent: 'lex-knowledge', source_provider: 'provider-1', source_channel: 'corpus_ingest',
+                content_hash: current[1].content_hash.rstrip, family: 'family-1', source_entry_ids: [101])
+      )
+    end
+
     it 'retains the prior receipt if a database update fails and retries without re-embedding' do
       process_identity[:db_principal_id] = 84
       Legion::Settings[:extensions][:knowledge][:monitors] = [first]
