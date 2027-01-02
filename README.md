@@ -124,7 +124,7 @@ Query and retrieval citations also preserve an available source's `source_agent`
 That hash retains the source store's meaning; it is not an exact-content SHA-256
 guarantee. Existing revision and document coordinates remain unchanged. When issued,
 safe scalar `kind`, `source_kind`, `family`, `derivation` and `membership_revision`
-values of at most 320 UTF-8 bytes and positive-integer `source_entry_ids` remain
+values of at most 320 UTF-8 bytes and positive-integer or UUID `source_entry_ids` remain
 available as provenance. Missing or unsupported metadata is omitted. Citations do
 not return arbitrary source context or infer publication identity or independent
 evidence from a retrieval.
